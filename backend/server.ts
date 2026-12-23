@@ -13,6 +13,7 @@ import {
 } from './middleware/security.ts';
 import { initRealtimeHub } from './realtime/hub.ts';
 import { apiRouter } from './routes/api.ts';
+import { publicSitesRouter } from './routes/publicSites.ts';
 
 const rootDir = process.cwd();
 const frontendDir = path.resolve(rootDir, 'frontend');
@@ -27,10 +28,15 @@ async function startServer() {
 
   // Global security hardening middleware
   app.use(securityHeaders);
-  app.use(corsPolicy);
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: false, limit: '100kb' }));
   app.use(mongoSanitizeMiddleware);
+
+  // Public read-only status & guard script for external static websites (GET only, no credentials)
+  app.use('/api/public', apiRateLimiter, publicSitesRouter);
+
+  // Strict CORS policy for all authenticated/internal API routes
+  app.use(corsPolicy);
 
   // Rate-limited, tenant-isolated REST API under /api/*
   app.use('/api', apiRateLimiter, apiRouter);

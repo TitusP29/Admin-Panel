@@ -357,6 +357,30 @@ export default function App() {
   const { connectionState, activeClients, smtpConfigured, broadcast } =
     useRealtime(handleRealtimeEvent);
 
+  const publicStatusSignature = useMemo(
+    () =>
+      state.companies
+        .map((c) => `${c.domain}|${c.status}|${c.deactivatedReason || ''}`)
+        .join(';;'),
+    [state.companies]
+  );
+
+  useEffect(() => {
+    if (state.companies.length === 0) return;
+    const sites = state.companies.map((c) => ({
+      domain: c.domain,
+      status: c.status,
+      reason: c.status === 'deactivated' ? c.deactivatedReason || null : null,
+    }));
+    void fetch('/api/realtime/sync-statuses', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sites }),
+    }).catch(() => {
+      // Non-fatal if backend is restarting
+    });
+  }, [publicStatusSignature]);
+
   const activeUser: PlatformUser =
     state.users.find((u) => u.id === state.activeUserId) || state.users[0];
 
@@ -675,7 +699,7 @@ export default function App() {
         auditLogs: [auditEntry, ...prev.auditLogs],
       };
     });
-    void broadcast('company:deleted', { companyId: id });
+    void broadcast('company:deleted', { companyId: id, domain: target?.domain || '' });
     void broadcast('audit:created', { entry: auditEntry });
     showToast('Website removed in real time.');
   };
@@ -1150,6 +1174,7 @@ export default function App() {
 
     void broadcast('company:status_changed', {
       companyId,
+      domain: target.domain,
       status: 'deactivated',
       billingStatus: 'suspended',
       deactivatedReason: reason,
@@ -1167,6 +1192,35 @@ export default function App() {
       monthlyFeeZar: target.monthlyFeeZar,
       deactivatedAt: now,
     });
+
+    if (target.connector.netlifySiteId) {
+      void fetch(
+        `/api/netlify/sites/${encodeURIComponent(target.connector.netlifySiteId)}/disable`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reason,
+            domain: target.domain,
+            actorName: activeUser.name,
+          }),
+        }
+      )
+        .then(async (res) => {
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data?.ok) {
+            showToast(`${target.domain} disabled directly on Netlify.`);
+          } else {
+            showToast(
+              data?.error ||
+                `Netlify did not disable ${target.domain}. Check NETLIFY_AUTH_TOKEN.`
+            );
+          }
+        })
+        .catch(() => {
+          showToast(`Unable to reach Netlify API route for ${target.domain}.`);
+        });
+    }
 
     if (createTicketAndEmail) {
       handleClockTicket({
@@ -1223,6 +1277,7 @@ export default function App() {
 
     void broadcast('company:status_changed', {
       companyId,
+      domain: target.domain,
       status: 'online',
       billingStatus: 'active',
       deactivatedReason: null,
@@ -1236,6 +1291,35 @@ export default function App() {
       httpStatus: 200,
       reactivatedAt: now,
     });
+
+    if (target.connector.netlifySiteId) {
+      void fetch(
+        `/api/netlify/sites/${encodeURIComponent(target.connector.netlifySiteId)}/enable`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            domain: target.domain,
+            actorName: activeUser.name,
+          }),
+        }
+      )
+        .then(async (res) => {
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data?.ok) {
+            showToast(`${target.domain} re-enabled directly on Netlify.`);
+          } else {
+            showToast(
+              data?.error ||
+                `Netlify did not re-enable ${target.domain}. Check NETLIFY_AUTH_TOKEN.`
+            );
+          }
+        })
+        .catch(() => {
+          showToast(`Unable to reach Netlify API route for ${target.domain}.`);
+        });
+    }
+
     showToast(`${target.domain} reactivated live.`);
   };
 
@@ -1329,6 +1413,34 @@ export default function App() {
     }));
     void broadcast('company:updated', { company: updated });
     showToast('Webhook endpoint URL saved.');
+  };
+
+  const handleUpdateNetlifySiteId = (companyId: string, netlifySiteId: string) => {
+    const target = state.companies.find((c) => c.id === companyId);
+    if (!target) return;
+    const updated: Company = {
+      ...target,
+      connector: { ...target.connector, netlifySiteId: netlifySiteId || undefined },
+    };
+    setState((prev) => ({
+      ...prev,
+      companies: prev.companies.map((c) => (c.id === companyId ? updated : c)),
+      auditLogs: appendAudit(prev, {
+        companyId,
+        companyName: target.name,
+        category: 'connector',
+        action: netlifySiteId ? 'Linked Netlify Site ID' : 'Unlinked Netlify Site ID',
+        summary: netlifySiteId
+          ? `Linked ${target.domain} to Netlify site ${netlifySiteId}.`
+          : `Removed Netlify site link from ${target.domain}.`,
+      }),
+    }));
+    void broadcast('company:updated', { company: updated });
+    showToast(
+      netlifySiteId
+        ? `Linked ${target.domain} to Netlify.`
+        : `Unlinked Netlify from ${target.domain}.`
+    );
   };
 
   const handleTestConnector = (companyId: string) => {
@@ -2095,6 +2207,8 @@ export default function App() {
               onRotateToken={handleRotateToken}
               onUpdatePolicy={handleUpdatePolicy}
               onUpdateEndpointUrl={handleUpdateEndpointUrl}
+              onUpdateNetlifySiteId={handleUpdateNetlifySiteId}
+              actorName={activeUser.name}
               webhookDeliveries={state.webhookDeliveries}
               onDeactivateCompany={handleDeactivateCompany}
               onReactivateCompany={handleReactivateCompany}

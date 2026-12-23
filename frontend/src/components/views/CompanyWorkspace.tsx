@@ -30,6 +30,7 @@ import {
   WebhookDeliveryRecord,
 } from '../../types/webcontrol';
 import { BANNER_GALLERY } from '../../data/seedData';
+import { NetlifyControlPanel } from '../shared/NetlifyControlPanel';
 import {
   connectorLabel,
   formatRelativeTime,
@@ -75,6 +76,8 @@ interface CompanyWorkspaceProps {
   onRotateToken: (companyId: string) => void;
   onUpdatePolicy: (companyId: string, policy: PublishPolicy) => void;
   onUpdateEndpointUrl: (companyId: string, endpointUrl: string) => void;
+  onUpdateNetlifySiteId: (companyId: string, netlifySiteId: string) => void;
+  actorName: string;
   webhookDeliveries: WebhookDeliveryRecord[];
   onDeactivateCompany: (id: string, reason: string, createTicketAndEmail: boolean) => void;
   onReactivateCompany: (id: string) => void;
@@ -107,6 +110,8 @@ export const CompanyWorkspace: React.FC<CompanyWorkspaceProps> = ({
   onRotateToken,
   onUpdatePolicy,
   onUpdateEndpointUrl,
+  onUpdateNetlifySiteId,
+  actorName,
   webhookDeliveries,
   onDeactivateCompany,
   onReactivateCompany,
@@ -129,8 +134,9 @@ export const CompanyWorkspace: React.FC<CompanyWorkspaceProps> = ({
   const [backupLabel, setBackupLabel] = useState('');
   const [deployMsg, setDeployMsg] = useState('');
   const [endpointDraft, setEndpointDraft] = useState(company.connector.endpointUrl);
-  const [snippetTab, setSnippetTab] = useState<'node' | 'wordpress'>('node');
+  const [snippetTab, setSnippetTab] = useState<'static' | 'node' | 'wordpress'>('static');
   const [copiedSnippet, setCopiedSnippet] = useState(false);
+  const [copiedStatusUrl, setCopiedStatusUrl] = useState(false);
   const [showDeactivateModal, setShowDeactivateModal] = useState(false);
   const [deactivateReason, setDeactivateReason] = useState(
     'Unpaid monthly website hosting & management invoice'
@@ -155,6 +161,33 @@ export const CompanyWorkspace: React.FC<CompanyWorkspaceProps> = ({
   const companyBackups = backups.filter((b) => b.companyId === company.id);
   const companyDeploys = deployments.filter((d) => d.companyId === company.id);
   const companyWebhooks = webhookDeliveries.filter((w) => w.companyId === company.id);
+
+  const normalizedDomain = company.domain
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]
+    .replace(/^www\./, '');
+  const origin =
+    typeof window !== 'undefined' ? window.location.origin : 'https://your-webcontrol-url';
+  const publicStatusUrl = `${origin}/api/public/sites/${encodeURIComponent(normalizedDomain)}/status`;
+  const publicGuardScriptUrl = `${origin}/api/public/sites/${encodeURIComponent(normalizedDomain)}/guard.js`;
+
+  const staticGuardSnippet = `<!-- Paste before </body> on ${company.domain} (no backend required) -->
+<script src="${publicGuardScriptUrl}" async></script>
+
+<!-- Optional: check status yourself in JS / React -->
+<!--
+<script>
+  fetch('${publicStatusUrl}', { cache: 'no-store' })
+    .then(r => r.json())
+    .then(data => {
+      if (data.status === 'deactivated') {
+        console.log('Suspended:', data.reason);
+      }
+    });
+</script>
+-->`;
 
   const nodeConnectorSnippet = `// Client site connector (Express) — verifies HMAC-SHA256 webhook from WebControl
 import crypto from 'crypto';
@@ -1501,6 +1534,14 @@ add_action('rest_api_init', function () {
             </div>
           </section>
 
+          {/* Direct Netlify API Hosting Control */}
+          <NetlifyControlPanel
+            company={company}
+            canManage={permissions.deploy_code}
+            actorName={actorName}
+            onSaveSiteId={onUpdateNetlifySiteId}
+          />
+
           {/* Outbound Webhook Delivery Log */}
           <section className="border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
@@ -1572,14 +1613,27 @@ add_action('rest_api_init', function () {
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Client site receiver snippet
+                  Client site connection snippet
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Install this endpoint on {company.domain} to verify signed webhooks and enforce real-time deactivation (HTTP 402).
+                  {snippetTab === 'static'
+                    ? `For websites without a backend — paste one script tag into ${company.domain} to deactivate it in real time.`
+                    : `Install this endpoint on ${company.domain} to verify signed webhooks and enforce real-time deactivation (HTTP 402).`}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setSnippetTab('static')}
+                    className={`px-2.5 py-1 rounded-md font-medium ${
+                      snippetTab === 'static'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Static / No Backend
+                  </button>
                   <button
                     type="button"
                     onClick={() => setSnippetTab('node')}
@@ -1607,7 +1661,11 @@ add_action('rest_api_init', function () {
                   type="button"
                   onClick={() => {
                     const code =
-                      snippetTab === 'node' ? nodeConnectorSnippet : wpConnectorSnippet;
+                      snippetTab === 'static'
+                        ? staticGuardSnippet
+                        : snippetTab === 'node'
+                          ? nodeConnectorSnippet
+                          : wpConnectorSnippet;
                     void navigator.clipboard?.writeText(code).then(() => {
                       setCopiedSnippet(true);
                       window.setTimeout(() => setCopiedSnippet(false), 1800);
@@ -1620,9 +1678,42 @@ add_action('rest_api_init', function () {
                 </button>
               </div>
             </div>
+            {snippetTab === 'static' && (
+              <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-600 dark:text-slate-400">
+                    Public status URL (read-only)
+                  </span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <code className="text-[11px] font-mono text-slate-800 dark:text-slate-200 truncate max-w-md">
+                      {publicStatusUrl}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(publicStatusUrl).then(() => {
+                          setCopiedStatusUrl(true);
+                          window.setTimeout(() => setCopiedStatusUrl(false), 1800);
+                        });
+                      }}
+                      className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline shrink-0"
+                    >
+                      {copiedStatusUrl ? 'Copied' : 'Copy URL'}
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Checks status on page load and every 15 seconds while the page is open, displaying a suspension notice if deactivated. For unbypassable server-level blocking, use the Node / Express or WordPress webhook snippet instead.
+                </p>
+              </div>
+            )}
             <pre className="p-4 text-[11px] font-mono leading-relaxed bg-slate-950 text-slate-100 overflow-x-auto">
               <code>
-                {snippetTab === 'node' ? nodeConnectorSnippet : wpConnectorSnippet}
+                {snippetTab === 'static'
+                  ? staticGuardSnippet
+                  : snippetTab === 'node'
+                    ? nodeConnectorSnippet
+                    : wpConnectorSnippet}
               </code>
             </pre>
           </section>

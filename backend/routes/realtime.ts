@@ -3,6 +3,11 @@ import { z } from 'zod';
 import { serverEnv } from '../config/env.ts';
 import { sendTicketEmail } from '../utils/mailer.ts';
 import { broadcastEvent, getActiveClientCount } from '../realtime/hub.ts';
+import {
+  bulkSyncSiteStatuses,
+  removeSiteStatus,
+  setSiteStatus,
+} from '../utils/siteStatusRegistry.ts';
 
 export const realtimeRouter = Router();
 
@@ -39,6 +44,32 @@ realtimeRouter.get('/status', (_req: Request, res: Response) => {
   });
 });
 
+const syncStatusesSchema = z.object({
+  sites: z
+    .array(
+      z.object({
+        domain: z.string().trim().min(1).max(180),
+        status: z.enum(['online', 'degraded', 'offline', 'deactivated']),
+        reason: z.string().max(250).nullable().optional(),
+      })
+    )
+    .max(200),
+});
+
+/**
+ * Syncs the current dashboard websites into the public status registry so
+ * static-site guard scripts immediately see accurate status even without MongoDB.
+ */
+realtimeRouter.post('/sync-statuses', (req: Request, res: Response) => {
+  const parsed = syncStatusesSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Valid sites list is required.' });
+    return;
+  }
+  const synced = bulkSyncSiteStatuses(parsed.data.sites);
+  res.json({ ok: true, synced });
+});
+
 /**
  * Broadcasts validated live events to all connected WebControl tabs in real time.
  */
@@ -49,7 +80,39 @@ realtimeRouter.post('/events', (req: Request, res: Response) => {
     return;
   }
 
-  broadcastEvent(parsed.data.type, parsed.data.payload);
+  const { type, payload } = parsed.data;
+  if (type === 'company:created') {
+    const company = payload.company as
+      | { domain?: unknown; status?: unknown; deactivatedReason?: unknown }
+      | undefined;
+    if (company && typeof company.domain === 'string') {
+      setSiteStatus({
+        domain: company.domain,
+        status: typeof company.status === 'string' ? company.status : 'online',
+        reason:
+          typeof company.deactivatedReason === 'string'
+            ? company.deactivatedReason
+            : null,
+      });
+    }
+  } else if (type === 'company:status_changed') {
+    if (typeof payload.domain === 'string' && typeof payload.status === 'string') {
+      setSiteStatus({
+        domain: payload.domain,
+        status: payload.status,
+        reason:
+          typeof payload.deactivatedReason === 'string'
+            ? payload.deactivatedReason
+            : null,
+      });
+    }
+  } else if (type === 'company:deleted') {
+    if (typeof payload.domain === 'string') {
+      removeSiteStatus(payload.domain);
+    }
+  }
+
+  broadcastEvent(type, payload);
   res.json({
     ok: true,
     activeClients: getActiveClientCount(),

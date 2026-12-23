@@ -8,6 +8,7 @@ import { companiesRouter } from './companies.ts';
 import { securityRouter } from './security.ts';
 import { realtimeRouter } from './realtime.ts';
 import { webhooksRouter } from './webhooks.ts';
+import { netlifyRouter } from './netlify.ts';
 
 export const apiRouter = Router();
 
@@ -33,6 +34,7 @@ apiRouter.get('/config/status', (_req: Request, res: Response) => {
       connectorEncryptionKey: serverEnv.flags.encryptionKeyConfigured,
       geminiApiKey: serverEnv.flags.geminiApiKeyConfigured,
       smtpConfigured: serverEnv.flags.smtpConfigured,
+      netlifyConfigured: serverEnv.flags.netlifyConfigured,
     },
   });
 });
@@ -64,6 +66,7 @@ apiRouter.post('/connectors/validate-url', (req: Request, res: Response) => {
 
 apiRouter.use('/realtime', realtimeRouter);
 apiRouter.use('/webhooks', webhooksRouter);
+apiRouter.use('/netlify', netlifyRouter);
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/companies', companiesRouter);
 apiRouter.use('/', securityRouter);

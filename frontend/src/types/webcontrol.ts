@@ -84,6 +84,7 @@ export interface ConnectorConfig {
   endpointUrl: string;
   maskedToken: string;
   webhookActive: boolean;
+  netlifySiteId?: string;
   version: string;
   lastVerifiedAt: string;
   verified: boolean;

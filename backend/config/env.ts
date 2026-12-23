@@ -20,6 +20,7 @@ const rawAllowedOrigins = (process.env.ALLOWED_ORIGINS || '')
 const smtpHost = process.env.SMTP_HOST || '';
 const smtpUser = process.env.SMTP_USER || '';
 const smtpPass = process.env.SMTP_PASS || '';
+const netlifyAuthToken = process.env.NETLIFY_AUTH_TOKEN || '';
 
 export const serverEnv = {
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -39,11 +40,15 @@ export const serverEnv = {
     pass: smtpPass,
     from: process.env.SMTP_FROM || 'support@webcontrol.local',
   },
+  netlify: {
+    authToken: netlifyAuthToken,
+  },
   flags: {
     mongodbConfigured: Boolean(process.env.MONGODB_URI || process.env.DATABASE_URL),
     jwtSecretConfigured: Boolean(process.env.JWT_SECRET),
     encryptionKeyConfigured: Boolean(process.env.CONNECTOR_ENCRYPTION_KEY),
     geminiApiKeyConfigured: Boolean(process.env.GEMINI_API_KEY),
     smtpConfigured: Boolean(smtpHost && smtpUser && smtpPass),
+    netlifyConfigured: Boolean(netlifyAuthToken),
   },
 } as const;

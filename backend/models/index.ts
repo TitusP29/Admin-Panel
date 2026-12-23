@@ -131,6 +131,7 @@ const CompanySchema = new Schema(
       encryptedToken: { type: String, required: true, select: false },
       maskedToken: { type: String, required: true },
       webhookActive: { type: Boolean, default: false },
+      netlifySiteId: { type: String, default: '', maxlength: 120 },
       version: { type: String, default: '2.4.0' },
       verified: { type: Boolean, default: false },
       lastVerifiedAt: { type: Date, default: null },
