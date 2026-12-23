@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -81,6 +81,17 @@ export const SeverityText: React.FC<{ severity: SecurityAlert['severity'] }> = (
   );
 };
 
+function isSafeImageSrc(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/')) return true;
+  if (/^https?:\/\//i.test(trimmed)) return true;
+  if (/^data:image\/(png|jpe?g|webp|gif);base64,[a-z0-9+/=]+$/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
 export const SafeImage: React.FC<{
   src: string;
   alt: string;
@@ -89,7 +100,11 @@ export const SafeImage: React.FC<{
 }> = ({ src, alt, className = '', fallbackTitle }) => {
   const [failed, setFailed] = useState(false);
 
-  if (!src || failed) {
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!isSafeImageSrc(src) || failed) {
     return (
       <div
         className={`flex flex-col items-center justify-center bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 ${className}`}

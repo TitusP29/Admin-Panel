@@ -15,8 +15,8 @@ import {
   ConnectorType,
   PublishPolicy,
 } from '../../types/webcontrol';
-import { BANNER_GALLERY } from '../../data/seedData';
 import { connectorLabel, formatRelativeTime, policyLabel } from '../../utils/format';
+import { BannerImageInput } from '../shared/BannerImageInput';
 import { SafeImage, StatusText } from '../shared/StatusText';
 
 interface CompaniesViewProps {
@@ -69,7 +69,7 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
   const [endpointUrl, setEndpointUrl] = useState('');
   const [publishPolicy, setPublishPolicy] = useState<PublishPolicy>('hybrid');
   const [monthlyFeeZar, setMonthlyFeeZar] = useState(2500);
-  const [heroImage, setHeroImage] = useState(BANNER_GALLERY[0].url);
+  const [heroImage, setHeroImage] = useState('');
   const [formError, setFormError] = useState('');
 
   const handleCreate = (e: React.FormEvent) => {
@@ -95,6 +95,7 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
     setIndustry('');
     setDomain('');
     setEndpointUrl('');
+    setHeroImage('');
     setFormError('');
     setShowAdd(false);
   };
@@ -468,31 +469,12 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
-                  Initial homepage banner
-                </label>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {BANNER_GALLERY.map((item) => (
-                    <button
-                      key={item.url}
-                      type="button"
-                      onClick={() => setHeroImage(item.url)}
-                      className={`rounded-lg overflow-hidden border-2 transition-colors ${
-                        heroImage === item.url
-                          ? 'border-blue-700'
-                          : 'border-transparent hover:border-slate-300 dark:hover:border-slate-700'
-                      }`}
-                    >
-                      <SafeImage
-                        src={item.url}
-                        alt={item.label}
-                        className="h-16 w-full object-cover"
-                      />
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <BannerImageInput
+                label="Homepage banner image (optional)"
+                value={heroImage}
+                onChange={setHeroImage}
+                previewAlt={name || 'New website banner'}
+              />
 
               <div className="pt-2 flex items-center justify-end gap-2">
                 <button

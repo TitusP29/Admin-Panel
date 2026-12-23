@@ -29,7 +29,7 @@ import {
   SeoSettings,
   WebhookDeliveryRecord,
 } from '../../types/webcontrol';
-import { BANNER_GALLERY } from '../../data/seedData';
+import { BannerImageInput } from '../shared/BannerImageInput';
 import { NetlifyControlPanel } from '../shared/NetlifyControlPanel';
 import {
   connectorLabel,
@@ -614,35 +614,12 @@ add_action('rest_api_init', function () {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Homepage banner image
-                </label>
-                <div className="grid grid-cols-3 gap-2 mb-2">
-                  {BANNER_GALLERY.map((g) => (
-                    <button
-                      key={g.url}
-                      type="button"
-                      onClick={() => updateContent('heroImage', g.url)}
-                      className={`rounded-md overflow-hidden border-2 transition-colors ${
-                        content.heroImage === g.url
-                          ? 'border-blue-700'
-                          : 'border-transparent hover:border-slate-300 dark:hover:border-slate-700'
-                      }`}
-                      title={g.label}
-                    >
-                      <SafeImage src={g.url} alt={g.label} className="h-14 w-full object-cover" />
-                    </button>
-                  ))}
-                </div>
-                <input
-                  type="text"
-                  value={content.heroImage}
-                  onChange={(e) => updateContent('heroImage', e.target.value)}
-                  placeholder="https://... or /src/assets/..."
-                  className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                />
-              </div>
+              <BannerImageInput
+                label="Homepage banner image"
+                value={content.heroImage}
+                onChange={(next) => updateContent('heroImage', next)}
+                previewAlt={company.name}
+              />
 
               <hr className="border-slate-200 dark:border-slate-800" />
 
