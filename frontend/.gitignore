@@ -1,0 +1,5 @@
+# Never commit real frontend environment files
+.env
+.env.*
+!.env.example
+*.local

@@ -1,0 +1,33 @@
+# WebControl Environment & Secret Ignore File
+# Ensures API keys, credentials, and environment files are never committed,
+# uploaded to remote repositories, or copied into deployment/build contexts.
+
+# All environment files
+.env
+.env.*
+.env.local
+.env.development
+.env.development.local
+.env.staging
+.env.production
+.env.production.local
+.env.test
+frontend/.env
+frontend/.env.*
+backend/.env
+backend/.env.*
+
+# Safe templates allowed
+!.env.example
+!frontend/.env.example
+!backend/.env.example
+
+# Private keys, certificates & secret configs
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+secrets.*
+credentials.*
+service-account*.json

@@ -1,0 +1,10 @@
+# Never commit real backend environment files or private keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.json
+credentials.json

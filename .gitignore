@@ -1,0 +1,42 @@
+# Dependencies & build artifacts
+node_modules/
+build/
+dist/
+coverage/
+.vite/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+
+# Environment files & API secrets (root, frontend, and backend)
+.env
+.env.*
+.env.local
+.env.development
+.env.development.local
+.env.production
+.env.production.local
+.env.test
+.env.test.local
+frontend/.env
+frontend/.env.*
+backend/.env
+backend/.env.*
+
+# Allow safe example templates only
+!.env.example
+!frontend/.env.example
+!backend/.env.example
+
+# Keys, certificates & credential dumps
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+secrets.json
+credentials.json
+service-account*.json

@@ -1,0 +1,6 @@
+{
+  "name": "WebControl",
+  "description": "Centralized multi-tenant website management platform for monitoring uptime, editing content, managing SEO, security alerts, permissions, deployments, backups, and architecture specifications.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
