@@ -189,6 +189,7 @@ export interface TicketEmail {
   body: string;
   sentAt: string;
   deliveryStatus: 'sent' | 'logged_smtp_unset' | 'received' | 'failed';
+  provider?: 'gmail' | 'smtp' | 'local';
   messageId?: string;
   senderName?: string;
 }

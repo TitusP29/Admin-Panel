@@ -3,8 +3,10 @@ import {
   CheckCircle2,
   Clock,
   Inbox,
+  LogOut,
   Mail,
   Plus,
+  RefreshCw,
   Search,
   Send,
   X,
@@ -16,12 +18,23 @@ import {
   TicketPriority,
   TicketStatus,
 } from '../../types/webcontrol';
+import { type GmailMessageRecord } from '../../lib/gmailClient';
 import { formatRelativeTime, formatTimestamp } from '../../utils/format';
+import { GmailInboxPanel } from './GmailInboxPanel';
 
 interface TicketsViewProps {
   tickets: SupportTicket[];
   companies: Company[];
   smtpConfigured: boolean;
+  gmailEmail: string | null;
+  gmailToken: string | null;
+  isGmailSigningIn: boolean;
+  gmailAuthNotice: string | null;
+  onGmailSignIn: () => void;
+  onGmailSignOut: () => void;
+  onGmailTokenExpired: () => void;
+  onSyncGmailReplies: (ticketId: string) => Promise<void>;
+  onClockTicketFromEmail: (email: GmailMessageRecord, companyId: string) => void;
   onClockTicket: (input: {
     companyId: string;
     reporterName: string;
@@ -45,6 +58,7 @@ interface TicketsViewProps {
     subject: string;
     body: string;
   }) => void;
+  onNotify: (msg: string) => void;
 }
 
 const STATUS_OPTIONS: TicketStatus[] = [
@@ -102,15 +116,33 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
   tickets,
   companies,
   smtpConfigured,
+  gmailEmail,
+  gmailToken,
+  isGmailSigningIn,
+  gmailAuthNotice,
+  onGmailSignIn,
+  onGmailSignOut,
+  onGmailTokenExpired,
+  onSyncGmailReplies,
+  onClockTicketFromEmail,
   onClockTicket,
   onUpdateTicketStatus,
   onSendEmailReply,
   onLogIncomingReply,
+  onNotify,
 }) => {
+  const [subView, setSubView] = useState<'tickets' | 'inbox'>('tickets');
   const [selectedId, setSelectedId] = useState<string>(tickets[0]?.id || '');
   const [filter, setFilter] = useState<'all' | TicketStatus>('all');
   const [query, setQuery] = useState('');
   const [showCreate, setShowCreate] = useState(false);
+  const [syncingTicketId, setSyncingTicketId] = useState<string | null>(null);
+  const [confirmGmailSend, setConfirmGmailSend] = useState<{
+    ticketId: string;
+    to: string;
+    subject: string;
+    body: string;
+  } | null>(null);
 
   // Create ticket form
   const [companyId, setCompanyId] = useState(companies[0]?.id || '');
@@ -184,6 +216,15 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeTicket || !replyBody.trim()) return;
+    if (replyMode === 'outbound' && gmailToken) {
+      setConfirmGmailSend({
+        ticketId: activeTicket.id,
+        to: activeTicket.reporterEmail,
+        subject: `[${activeTicket.ticketNumber}] ${activeTicket.subject}`,
+        body: replyBody.trim(),
+      });
+      return;
+    }
     setSending(true);
     try {
       if (replyMode === 'outbound') {
@@ -202,6 +243,23 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
         });
       }
       setReplyBody('');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleConfirmTicketGmailSend = async () => {
+    if (!confirmGmailSend) return;
+    setSending(true);
+    try {
+      await onSendEmailReply({
+        ticketId: confirmGmailSend.ticketId,
+        to: confirmGmailSend.to,
+        subject: confirmGmailSend.subject,
+        body: confirmGmailSend.body,
+      });
+      setReplyBody('');
+      setConfirmGmailSend(null);
     } finally {
       setSending(false);
     }
@@ -232,34 +290,82 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
         </button>
       </div>
 
-      {/* Subtle summary & SMTP notice */}
+      {/* Subtle summary & Email connection status */}
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400 pb-3 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex flex-wrap items-center gap-4 tabular-nums">
-          <span>
-            <strong className="font-semibold text-slate-900 dark:text-slate-100">
-              {tickets.length}
-            </strong>{' '}
-            total tickets
-          </span>
-          <span>·</span>
-          <span>
-            <strong className="font-semibold text-slate-900 dark:text-slate-100">
-              {openCount}
-            </strong>{' '}
-            open or in progress
-          </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => setSubView('tickets')}
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                subView === 'tickets'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              Ticket queue ({openCount} open)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubView('inbox')}
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                subView === 'inbox'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              Gmail inbox
+            </button>
+          </div>
         </div>
-        <div className="inline-flex items-center gap-1.5">
-          <Mail className="h-3.5 w-3.5 text-slate-400" />
+        <div className="inline-flex items-center gap-2.5">
+          <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
           <span>
-            {smtpConfigured
-              ? 'SMTP connected — outbound emails deliver live'
-              : 'Emails logged in thread — add SMTP_* in backend/.env to deliver to real inboxes'}
+            {gmailToken && gmailEmail
+              ? `Gmail connected (${gmailEmail})`
+              : smtpConfigured
+                ? 'SMTP connected — outbound emails deliver live'
+                : 'Connect Gmail in “Gmail inbox” for 2-way email'}
           </span>
+          {gmailToken ? (
+            <button
+              type="button"
+              onClick={onGmailSignOut}
+              className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 underline whitespace-nowrap"
+            >
+              <LogOut className="h-3 w-3" />
+              Sign out
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSubView('inbox')}
+              className="font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap"
+            >
+              Connect Gmail
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Master-detail layout */}
+      {subView === 'inbox' ? (
+        <GmailInboxPanel
+          companies={companies}
+          gmailEmail={gmailEmail}
+          gmailToken={gmailToken}
+          isSigningIn={isGmailSigningIn}
+          authNotice={gmailAuthNotice}
+          onSignIn={onGmailSignIn}
+          onSignOut={onGmailSignOut}
+          onTokenExpired={onGmailTokenExpired}
+          onClockTicketFromEmail={(email, cId) => {
+            onClockTicketFromEmail(email, cId);
+            setSubView('tickets');
+          }}
+          onNotify={onNotify}
+        />
+      ) : (
+      /* Master-detail layout */
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Ticket queue */}
         <section className="xl:col-span-5 border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 overflow-hidden">
@@ -372,6 +478,28 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
+                    {gmailToken && (
+                      <button
+                        type="button"
+                        disabled={syncingTicketId === activeTicket.id}
+                        onClick={async () => {
+                          setSyncingTicketId(activeTicket.id);
+                          try {
+                            await onSyncGmailReplies(activeTicket.id);
+                          } finally {
+                            setSyncingTicketId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            syncingTicketId === activeTicket.id ? 'animate-spin' : ''
+                          }`}
+                        />
+                        Sync Gmail
+                      </button>
+                    )}
                     <select
                       aria-label="Update ticket status"
                       value={activeTicket.status}
@@ -429,12 +557,16 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                             )}
                             <span>
                               {email.deliveryStatus === 'sent'
-                                ? 'Sent via SMTP'
+                                ? email.provider === 'gmail'
+                                  ? 'Sent via Gmail'
+                                  : 'Sent via SMTP'
                                 : email.deliveryStatus === 'received'
-                                  ? 'Incoming reply'
+                                  ? email.provider === 'gmail'
+                                    ? 'Received via Gmail'
+                                    : 'Incoming reply'
                                   : email.deliveryStatus === 'failed'
                                     ? 'Delivery failed'
-                                    : 'Logged (SMTP unset)'}
+                                    : 'Logged (email unset)'}
                             </span>
                             <span>·</span>
                             <span>{formatTimestamp(email.sentAt)}</span>
@@ -508,7 +640,9 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                     {sending
                       ? 'Sending...'
                       : replyMode === 'outbound'
-                        ? 'Send email'
+                        ? gmailToken
+                          ? 'Review & send via Gmail'
+                          : 'Send email'
                         : 'Save reply to thread'}
                   </button>
                 </div>
@@ -517,6 +651,62 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
           )}
         </section>
       </div>
+      )}
+
+      {/* Mandatory Confirmation Modal before sending real Gmail reply from a ticket */}
+      {confirmGmailSend && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4">
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xl space-y-4">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Confirm sending email via Gmail
+              </h3>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                This will send a real email from your connected Gmail account immediately.
+              </p>
+            </div>
+            <dl className="text-xs space-y-1.5 border border-slate-200 dark:border-slate-800 rounded-lg p-3 bg-slate-50 dark:bg-slate-950">
+              <div className="flex gap-2">
+                <dt className="text-slate-500 w-14 shrink-0">From</dt>
+                <dd className="font-mono text-slate-900 dark:text-slate-100 truncate">
+                  {gmailEmail}
+                </dd>
+              </div>
+              <div className="flex gap-2">
+                <dt className="text-slate-500 w-14 shrink-0">To</dt>
+                <dd className="font-mono text-slate-900 dark:text-slate-100 truncate">
+                  {confirmGmailSend.to}
+                </dd>
+              </div>
+              <div className="flex gap-2">
+                <dt className="text-slate-500 w-14 shrink-0">Subject</dt>
+                <dd className="text-slate-900 dark:text-slate-100">{confirmGmailSend.subject}</dd>
+              </div>
+            </dl>
+            <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 p-3 text-sm whitespace-pre-wrap text-slate-700 dark:text-slate-200">
+              {confirmGmailSend.body}
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => setConfirmGmailSend(null)}
+                className="px-3.5 py-2 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => void handleConfirmTicketGmailSend()}
+                className="px-4 py-2 text-xs font-medium rounded-lg bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50"
+              >
+                {sending ? 'Sending…' : 'Confirm & send'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Clock Ticket Modal */}
       {showCreate && (

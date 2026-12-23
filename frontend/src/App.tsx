@@ -45,6 +45,18 @@ import { createInitialState } from './data/seedData';
 import { DEFAULT_REQUIREMENTS, generateSpecsFromRequirements } from './data/docsGenerator';
 import { makeId, roleLabel } from './utils/format';
 import { useRealtime, RealtimeMessage } from './hooks/useRealtime';
+import {
+  clearGmailAccessToken,
+  gmailSignOut,
+  googleSignInForGmail,
+  initGmailAuth,
+} from './lib/gmailAuth';
+import {
+  GmailApiError,
+  type GmailMessageRecord,
+  listGmailMessages,
+  sendGmailMessage,
+} from './lib/gmailClient';
 import { SafeImage } from './components/shared/StatusText';
 import { OverviewView } from './components/views/OverviewView';
 import { CompaniesView } from './components/views/CompaniesView';
@@ -149,6 +161,25 @@ export default function App() {
       return false;
     }
   });
+  const [gmailEmail, setGmailEmail] = useState<string | null>(null);
+  const [gmailToken, setGmailToken] = useState<string | null>(null);
+  const [isGmailSigningIn, setIsGmailSigningIn] = useState(false);
+  const [gmailAuthNotice, setGmailAuthNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = initGmailAuth(
+      (signedInUser, accessToken) => {
+        setGmailEmail(signedInUser.email || null);
+        setGmailToken(accessToken);
+        setGmailAuthNotice(null);
+      },
+      () => {
+        setGmailEmail(null);
+        setGmailToken(null);
+      }
+    );
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -649,6 +680,169 @@ export default function App() {
     showToast('Website removed in real time.');
   };
 
+  const handleGmailSignIn = async () => {
+    setIsGmailSigningIn(true);
+    setGmailAuthNotice(null);
+    try {
+      const result = await googleSignInForGmail();
+      if (result) {
+        setGmailEmail(result.user.email || null);
+        setGmailToken(result.accessToken);
+        showToast(`Connected Gmail (${result.user.email || 'Google account'}).`);
+      }
+    } catch {
+      setGmailAuthNotice(
+        'Sign-in was cancelled or blocked. Please allow pop-ups and try again.'
+      );
+    } finally {
+      setIsGmailSigningIn(false);
+    }
+  };
+
+  const handleGmailSignOut = async () => {
+    try {
+      await gmailSignOut();
+    } finally {
+      setGmailEmail(null);
+      setGmailToken(null);
+      showToast('Disconnected Gmail.');
+    }
+  };
+
+  const handleGmailTokenExpired = useCallback(() => {
+    clearGmailAccessToken();
+    setGmailToken(null);
+    setGmailAuthNotice('Your Gmail session expired. Please sign in with Google again.');
+  }, []);
+
+  const handleSyncGmailReplies = async (ticketId: string) => {
+    if (!gmailToken) return;
+    const ticket = state.tickets.find((t) => t.id === ticketId);
+    if (!ticket) return;
+    try {
+      const query = `${ticket.ticketNumber} OR from:${ticket.reporterEmail}`;
+      const messages = await listGmailMessages({
+        accessToken: gmailToken,
+        query,
+        maxResults: 10,
+      });
+      const existingIds = new Set(
+        ticket.emails.map((e) => e.messageId).filter(Boolean)
+      );
+      const freshEmails: TicketEmail[] = messages
+        .filter((m) => !existingIds.has(m.id))
+        .reverse()
+        .map((m) => ({
+          id: makeId('em'),
+          direction:
+            gmailEmail && m.fromEmail.toLowerCase() === gmailEmail.toLowerCase()
+              ? 'outbound'
+              : 'inbound',
+          from: m.fromEmail,
+          to: m.to || gmailEmail || 'support@webcontrol.local',
+          subject: m.subject,
+          body: m.bodyText,
+          sentAt: m.date,
+          deliveryStatus:
+            gmailEmail && m.fromEmail.toLowerCase() === gmailEmail.toLowerCase()
+              ? 'sent'
+              : 'received',
+          provider: 'gmail',
+          messageId: m.id,
+          senderName: m.fromName,
+        }));
+
+      if (freshEmails.length === 0) {
+        showToast('No new Gmail replies found for this ticket.');
+        return;
+      }
+
+      setState((prev) => ({
+        ...prev,
+        tickets: prev.tickets.map((t) =>
+          t.id !== ticketId
+            ? t
+            : {
+                ...t,
+                updatedAt: freshEmails[freshEmails.length - 1].sentAt,
+                emails: [...t.emails, ...freshEmails],
+              }
+        ),
+      }));
+      for (const email of freshEmails) {
+        void broadcast('ticket:email_sent', { ticketId, email });
+      }
+      showToast(`Synced ${freshEmails.length} email(s) from Gmail.`);
+    } catch (err) {
+      if (err instanceof GmailApiError && err.status === 401) {
+        handleGmailTokenExpired();
+        showToast('Gmail session expired. Please reconnect Google.');
+      } else {
+        showToast(
+          err instanceof Error ? err.message : 'Unable to sync Gmail replies.'
+        );
+      }
+    }
+  };
+
+  const handleClockTicketFromEmail = (email: GmailMessageRecord, companyId: string) => {
+    const company = state.companies.find((c) => c.id === companyId) || state.companies[0];
+    if (!company) return;
+    const now = new Date().toISOString();
+    const ticketId = makeId('tkt');
+    const ticketNumber = `TKT-${1043 + state.tickets.length}`;
+    const importedEmail: TicketEmail = {
+      id: makeId('em'),
+      direction: 'inbound',
+      from: email.fromEmail,
+      to: gmailEmail || 'support@webcontrol.local',
+      subject: email.subject,
+      body: email.bodyText,
+      sentAt: email.date,
+      deliveryStatus: 'received',
+      provider: 'gmail',
+      messageId: email.id,
+      senderName: email.fromName,
+    };
+    const newTicket: SupportTicket = {
+      id: ticketId,
+      ticketNumber,
+      companyId: company.id,
+      companyName: company.name,
+      companyDomain: company.domain,
+      reporterName: email.fromName,
+      reporterEmail: email.fromEmail,
+      subject: email.subject,
+      description: email.bodyText.slice(0, 400) || email.snippet || email.subject,
+      category: 'other',
+      priority: 'medium',
+      status: 'open',
+      assignedTo: activeUser.name,
+      createdAt: now,
+      updatedAt: now,
+      emails: [importedEmail],
+    };
+    const auditEntry: AuditLogEntry = {
+      id: makeId('log'),
+      timestamp: now,
+      actorName: activeUser.name,
+      actorRole: activeUser.role,
+      companyId: company.id,
+      companyName: company.name,
+      category: 'ticket',
+      action: `Clocked ticket ${ticketNumber} from Gmail`,
+      summary: `${email.subject} (${email.fromEmail})`,
+    };
+    setState((prev) => ({
+      ...prev,
+      tickets: [newTicket, ...prev.tickets],
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+    void broadcast('ticket:created', { ticket: newTicket });
+    void broadcast('audit:created', { entry: auditEntry });
+    showToast(`Clocked ${ticketNumber} from Gmail message.`);
+  };
+
   const handleSendEmailReply = async (input: {
     ticketId: string;
     to: string;
@@ -657,6 +851,58 @@ export default function App() {
   }) => {
     const ticket = state.tickets.find((t) => t.id === input.ticketId);
     const ticketNumber = ticket?.ticketNumber || 'TKT-0000';
+
+    // When Gmail OAuth is connected, send directly from the user's real Gmail account.
+    if (gmailToken) {
+      try {
+        const sent = await sendGmailMessage({
+          accessToken: gmailToken,
+          to: input.to,
+          subject: input.subject.startsWith(`[${ticketNumber}]`)
+            ? input.subject
+            : `[${ticketNumber}] ${input.subject}`,
+          body: input.body,
+        });
+        const sentEmail: TicketEmail = {
+          id: makeId('em'),
+          direction: 'outbound',
+          from: gmailEmail || 'gmail-user',
+          to: input.to,
+          subject: input.subject,
+          body: input.body,
+          sentAt: new Date().toISOString(),
+          deliveryStatus: 'sent',
+          provider: 'gmail',
+          messageId: sent.id,
+          senderName: activeUser.name,
+        };
+        setState((prev) => ({
+          ...prev,
+          tickets: prev.tickets.map((t) =>
+            t.id !== input.ticketId
+              ? t
+              : { ...t, updatedAt: sentEmail.sentAt, emails: [...t.emails, sentEmail] }
+          ),
+        }));
+        void broadcast('ticket:email_sent', {
+          ticketId: input.ticketId,
+          email: sentEmail,
+        });
+        showToast(`Email sent via Gmail to ${input.to}.`);
+        return;
+      } catch (err) {
+        if (err instanceof GmailApiError && err.status === 401) {
+          handleGmailTokenExpired();
+          showToast('Gmail session expired. Please reconnect Google to send.');
+          return;
+        }
+        showToast(
+          err instanceof Error ? err.message : 'Failed to send email via Gmail.'
+        );
+        return;
+      }
+    }
+
     try {
       const res = await fetch('/api/realtime/tickets/send-email', {
         method: 'POST',
@@ -676,7 +922,10 @@ export default function App() {
         error?: string;
       };
       if (data.email) {
-        const sentEmail = data.email;
+        const sentEmail: TicketEmail = {
+          ...data.email,
+          provider: data.email.deliveryStatus === 'sent' ? 'smtp' : 'local',
+        };
         setState((prev) => ({
           ...prev,
           tickets: prev.tickets.map((t) =>
@@ -688,7 +937,7 @@ export default function App() {
         if (sentEmail.deliveryStatus === 'sent') {
           showToast(`Email sent to ${input.to}.`);
         } else if (sentEmail.deliveryStatus === 'logged_smtp_unset') {
-          showToast('Email logged in ticket thread (configure SMTP_* in backend/.env for real inbox delivery).');
+          showToast('Email logged in thread — connect Gmail or configure SMTP_* for inbox delivery.');
         } else {
           showToast(data.error || 'Email delivery failed — recorded in thread.');
         }
@@ -703,6 +952,7 @@ export default function App() {
         body: input.body,
         sentAt: new Date().toISOString(),
         deliveryStatus: 'logged_smtp_unset',
+        provider: 'local',
         senderName: activeUser.name,
       };
       setState((prev) => ({
@@ -1873,10 +2123,20 @@ export default function App() {
               tickets={scopedTickets}
               companies={scopedCompanies}
               smtpConfigured={smtpConfigured}
+              gmailEmail={gmailEmail}
+              gmailToken={gmailToken}
+              isGmailSigningIn={isGmailSigningIn}
+              gmailAuthNotice={gmailAuthNotice}
+              onGmailSignIn={() => void handleGmailSignIn()}
+              onGmailSignOut={() => void handleGmailSignOut()}
+              onGmailTokenExpired={handleGmailTokenExpired}
+              onSyncGmailReplies={handleSyncGmailReplies}
+              onClockTicketFromEmail={handleClockTicketFromEmail}
               onClockTicket={handleClockTicket}
               onUpdateTicketStatus={handleUpdateTicketStatus}
               onSendEmailReply={handleSendEmailReply}
               onLogIncomingReply={handleLogIncomingReply}
+              onNotify={showToast}
             />
           )}
 
