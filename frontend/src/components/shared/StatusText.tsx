@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Ban,
   CheckCircle2,
   Globe,
   ShieldAlert,
@@ -35,6 +36,17 @@ export const StatusText: React.FC<{ status: SiteStatus; showHttp?: number }> = (
             {showHttp}
           </span>
         )}
+      </span>
+    );
+  }
+  if (status === 'deactivated') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-700 dark:text-rose-400 whitespace-nowrap">
+        <Ban className="h-3.5 w-3.5 shrink-0" />
+        <span>Deactivated</span>
+        <span className="font-mono text-slate-400 dark:text-slate-500 tabular-nums">
+          402
+        </span>
       </span>
     );
   }

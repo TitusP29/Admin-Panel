@@ -1,4 +1,6 @@
-export type SiteStatus = 'online' | 'degraded' | 'offline';
+export type SiteStatus = 'online' | 'degraded' | 'offline' | 'deactivated';
+
+export type BillingStatus = 'active' | 'overdue' | 'suspended';
 
 export type ConnectorType =
   | 'wordpress_rest'
@@ -87,6 +89,28 @@ export interface ConnectorConfig {
   verified: boolean;
 }
 
+export type WebhookEventType =
+  | 'connector.ping'
+  | 'site.published'
+  | 'site.deployed'
+  | 'site.deactivated'
+  | 'site.reactivated';
+
+export interface WebhookDeliveryRecord {
+  deliveryId: string;
+  companyId: string;
+  domain: string;
+  event: WebhookEventType;
+  endpointUrl: string;
+  status: 'delivered' | 'failed' | 'blocked_ssrf' | 'timeout';
+  httpStatus: number | null;
+  latencyMs: number;
+  timestamp: string;
+  signaturePreview: string;
+  responsePreview?: string;
+  error?: string;
+}
+
 export interface BackupSnapshot {
   id: string;
   companyId: string;
@@ -136,6 +160,10 @@ export interface Company {
   technology: string;
   hostingRegion: string;
   status: SiteStatus;
+  billingStatus: BillingStatus;
+  monthlyFeeZar: number;
+  deactivatedReason?: string;
+  deactivatedAt?: string;
   publishPolicy: PublishPolicy;
   lastPublishedAt: string;
   version: number;
@@ -146,6 +174,42 @@ export interface Company {
   menus: MenuItem[];
   seo: SeoSettings;
   pendingChange?: PendingChange;
+}
+
+export type TicketStatus = 'open' | 'in_progress' | 'waiting_client' | 'resolved' | 'closed';
+export type TicketPriority = 'low' | 'medium' | 'high' | 'critical';
+export type TicketCategory = 'downtime' | 'billing' | 'content' | 'security' | 'performance' | 'other';
+
+export interface TicketEmail {
+  id: string;
+  direction: 'outbound' | 'inbound';
+  from: string;
+  to: string;
+  subject: string;
+  body: string;
+  sentAt: string;
+  deliveryStatus: 'sent' | 'logged_smtp_unset' | 'received' | 'failed';
+  messageId?: string;
+  senderName?: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  ticketNumber: string;
+  companyId: string;
+  companyName: string;
+  companyDomain: string;
+  reporterName: string;
+  reporterEmail: string;
+  subject: string;
+  description: string;
+  category: TicketCategory;
+  priority: TicketPriority;
+  status: TicketStatus;
+  assignedTo: string;
+  createdAt: string;
+  updatedAt: string;
+  emails: TicketEmail[];
 }
 
 export interface SecurityAlert {
@@ -179,7 +243,9 @@ export type AuditCategory =
   | 'backup'
   | 'security'
   | 'connector'
-  | 'access';
+  | 'access'
+  | 'billing'
+  | 'ticket';
 
 export interface AuditLogEntry {
   id: string;
@@ -235,6 +301,7 @@ export type ViewId =
   | 'overview'
   | 'companies'
   | 'workspace'
+  | 'tickets'
   | 'monitoring'
   | 'users'
   | 'activity'
@@ -242,9 +309,11 @@ export type ViewId =
 
 export interface WebControlState {
   companies: Company[];
+  tickets: SupportTicket[];
   alerts: SecurityAlert[];
   backups: BackupSnapshot[];
   deployments: DeploymentRecord[];
+  webhookDeliveries: WebhookDeliveryRecord[];
   users: PlatformUser[];
   auditLogs: AuditLogEntry[];
   notifications: AppNotification[];

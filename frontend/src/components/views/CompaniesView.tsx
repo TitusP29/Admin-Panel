@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
+  Ban,
   CheckCircle2,
   KeyRound,
   Plus,
+  Power,
   RefreshCw,
   Trash2,
   X,
@@ -30,8 +32,11 @@ interface CompaniesViewProps {
     endpointUrl: string;
     publishPolicy: PublishPolicy;
     heroImage: string;
+    monthlyFeeZar: number;
   }) => void;
   onDeleteCompany: (id: string) => void;
+  onDeactivateCompany: (id: string, reason: string, createTicketAndEmail: boolean) => void;
+  onReactivateCompany: (id: string) => void;
   onManageCompany: (id: string) => void;
   onTestConnector: (id: string) => void;
   onRotateToken: (id: string) => void;
@@ -42,12 +47,19 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
   canManage,
   onAddCompany,
   onDeleteCompany,
+  onDeactivateCompany,
+  onReactivateCompany,
   onManageCompany,
   onTestConnector,
   onRotateToken,
 }) => {
   const [showAdd, setShowAdd] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deactivateTargetId, setDeactivateTargetId] = useState<string | null>(null);
+  const [deactivateReason, setDeactivateReason] = useState(
+    'Unpaid monthly website hosting & management invoice'
+  );
+  const [autoClockTicket, setAutoClockTicket] = useState(true);
   const [name, setName] = useState('');
   const [industry, setIndustry] = useState('');
   const [domain, setDomain] = useState('');
@@ -56,6 +68,7 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
   const [connectorType, setConnectorType] = useState<ConnectorType>('wordpress_rest');
   const [endpointUrl, setEndpointUrl] = useState('');
   const [publishPolicy, setPublishPolicy] = useState<PublishPolicy>('hybrid');
+  const [monthlyFeeZar, setMonthlyFeeZar] = useState(2500);
   const [heroImage, setHeroImage] = useState(BANNER_GALLERY[0].url);
   const [formError, setFormError] = useState('');
 
@@ -76,6 +89,7 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
       endpointUrl: endpointUrl.trim() || `https://${cleanDomain}/api/webcontrol`,
       publishPolicy,
       heroImage,
+      monthlyFeeZar: Number(monthlyFeeZar) || 2500,
     });
     setName('');
     setIndustry('');
@@ -103,7 +117,7 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-blue-700 hover:bg-blue-800 text-white transition-colors whitespace-nowrap shrink-0"
           >
             <Plus className="h-3.5 w-3.5" />
-            Register company
+            Add website
           </button>
         )}
       </div>
@@ -145,6 +159,25 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
                 </div>
 
                 <dl className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                  <div className="py-2 flex items-center justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">Monthly billing</dt>
+                    <dd
+                      className={`font-medium tabular-nums ${
+                        company.billingStatus === 'suspended'
+                          ? 'text-rose-700 dark:text-rose-400'
+                          : company.billingStatus === 'overdue'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      R{company.monthlyFeeZar.toLocaleString('en-ZA')}/mo ·{' '}
+                      {company.billingStatus === 'suspended'
+                        ? 'Suspended'
+                        : company.billingStatus === 'overdue'
+                          ? 'Overdue'
+                          : 'Paid'}
+                    </dd>
+                  </div>
                   <div className="py-2 flex items-center justify-between gap-2">
                     <dt className="text-slate-500 dark:text-slate-400">Connector</dt>
                     <dd className="text-slate-800 dark:text-slate-200 font-medium">
@@ -190,20 +223,46 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
                   </button>
                   {canManage && (
                     <>
+                      {company.status === 'deactivated' ? (
+                        <button
+                          type="button"
+                          onClick={() => onReactivateCompany(company.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors"
+                          title="Reactivate website immediately"
+                        >
+                          <Power className="h-3.5 w-3.5" />
+                          Reactivate
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeactivateTargetId(company.id);
+                            setDeactivateReason(
+                              'Unpaid monthly website hosting & management invoice'
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
+                          title="Deactivate website immediately"
+                        >
+                          <Ban className="h-3.5 w-3.5" />
+                          Deactivate
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onRotateToken(company.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        className="inline-flex items-center p-1.5 text-xs rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                         title="Rotate connector token"
+                        aria-label={`Rotate token for ${company.name}`}
                       >
                         <KeyRound className="h-3.5 w-3.5" />
-                        Rotate
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(company.id)}
                         className="inline-flex items-center p-1.5 text-xs rounded-md text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
-                        aria-label={`Remove ${company.name}`}
+                        aria-label={`Delete ${company.name}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -267,7 +326,7 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
           <div className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Register new company
+                Add new website
               </h2>
               <button
                 type="button"
@@ -396,6 +455,20 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
               </div>
 
               <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Monthly service fee (ZAR)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={50}
+                  value={monthlyFeeZar}
+                  onChange={(e) => setMonthlyFeeZar(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30"
+                />
+              </div>
+
+              <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
                   Initial homepage banner
                 </label>
@@ -433,10 +506,69 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
                   type="submit"
                   className="px-4 py-2 text-xs font-medium rounded-lg bg-blue-700 hover:bg-blue-800 text-white transition-colors"
                 >
-                  Create company
+                  Add website
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Deactivate for Non-Payment Modal */}
+      {deactivateTargetId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xl space-y-4">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Deactivate website immediately?
+              </h3>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                This suspends the website in real time across every active dashboard session and replaces the live preview with a suspension notice until payment is settled.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Deactivation reason
+              </label>
+              <input
+                type="text"
+                value={deactivateReason}
+                onChange={(e) => setDeactivateReason(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoClockTicket}
+                onChange={(e) => setAutoClockTicket(e.target.checked)}
+                className="rounded border-slate-300 text-blue-700"
+              />
+              Clock a billing ticket & email the client automatically
+            </label>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeactivateTargetId(null)}
+                className="px-3.5 py-2 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeactivateCompany(
+                    deactivateTargetId,
+                    deactivateReason.trim() || 'Unpaid monthly service invoice',
+                    autoClockTicket
+                  );
+                  setDeactivateTargetId(null);
+                }}
+                className="px-3.5 py-2 text-xs font-medium rounded-lg bg-rose-700 hover:bg-rose-800 text-white transition-colors"
+              >
+                Deactivate now
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -446,10 +578,10 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4">
           <div className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xl">
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Remove company?
+              Delete website permanently?
             </h3>
             <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-              This removes the company tenant and disconnects its site profile from this dashboard.
+              This removes the company website, snapshots, and connector profile in real time.
             </p>
             <div className="mt-5 flex items-center justify-end gap-2">
               <button
@@ -467,7 +599,7 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
                 }}
                 className="px-3.5 py-2 text-xs font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white transition-colors"
               >
-                Remove company
+                Delete website
               </button>
             </div>
           </div>

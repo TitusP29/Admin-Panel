@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Bell,
@@ -6,6 +6,7 @@ import {
   FileText,
   History,
   LayoutDashboard,
+  LifeBuoy,
   Menu,
   Moon,
   ShieldCheck,
@@ -16,6 +17,7 @@ import {
 import {
   AlertRules,
   AuditCategory,
+  AuditLogEntry,
   Company,
   ConnectorType,
   DocKey,
@@ -28,18 +30,27 @@ import {
   SiteContent,
   SiteSection,
   SeoSettings,
+  SupportTicket,
+  TicketCategory,
+  TicketEmail,
+  TicketPriority,
+  TicketStatus,
   UserRole,
   ViewId,
+  WebhookDeliveryRecord,
+  WebhookEventType,
   WebControlState,
 } from './types/webcontrol';
 import { createInitialState } from './data/seedData';
 import { DEFAULT_REQUIREMENTS, generateSpecsFromRequirements } from './data/docsGenerator';
 import { makeId, roleLabel } from './utils/format';
+import { useRealtime, RealtimeMessage } from './hooks/useRealtime';
 import { SafeImage } from './components/shared/StatusText';
 import { OverviewView } from './components/views/OverviewView';
 import { CompaniesView } from './components/views/CompaniesView';
 import { CompanyWorkspace } from './components/views/CompanyWorkspace';
 import { MonitoringSecurityView } from './components/views/MonitoringSecurityView';
+import { TicketsView } from './components/views/TicketsView';
 import { UsersPermissionsView } from './components/views/UsersPermissionsView';
 import { ActivityLogView } from './components/views/ActivityLogView';
 import { DocsView } from './components/views/DocsView';
@@ -49,18 +60,32 @@ const STORAGE_KEY = 'webcontrol_state_v1';
 const THEME_KEY = 'webcontrol_theme';
 
 function loadInitialState(): WebControlState {
+  const baseline = createInitialState();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as WebControlState;
+      const parsed = JSON.parse(raw) as Partial<WebControlState>;
       if (parsed && Array.isArray(parsed.companies) && parsed.docs) {
-        return parsed;
+        const migratedCompanies: Company[] = parsed.companies.map((c) => ({
+          ...c,
+          billingStatus: c.billingStatus || (c.status === 'deactivated' ? 'suspended' : 'active'),
+          monthlyFeeZar: typeof c.monthlyFeeZar === 'number' ? c.monthlyFeeZar : 2500,
+        }));
+        return {
+          ...baseline,
+          ...parsed,
+          companies: migratedCompanies,
+          tickets: Array.isArray(parsed.tickets) ? parsed.tickets : baseline.tickets,
+          webhookDeliveries: Array.isArray(parsed.webhookDeliveries)
+            ? parsed.webhookDeliveries
+            : [],
+        } as WebControlState;
       }
     }
   } catch {
     // Fallback to clean baseline seed
   }
-  return createInitialState();
+  return baseline;
 }
 
 function defaultPermissionsForRole(role: UserRole): Record<PermissionKey, boolean> {
@@ -151,6 +176,156 @@ export default function App() {
     }, 3200);
   };
 
+  const handleRealtimeEvent = useCallback((event: RealtimeMessage) => {
+    const p = event.payload;
+    switch (event.type) {
+      case 'company:created': {
+        const incoming = p.company as Company | undefined;
+        if (!incoming?.id) return;
+        setState((prev) =>
+          prev.companies.some((c) => c.id === incoming.id)
+            ? prev
+            : { ...prev, companies: [incoming, ...prev.companies] }
+        );
+        break;
+      }
+      case 'company:updated': {
+        const incoming = p.company as Company | undefined;
+        if (!incoming?.id) return;
+        setState((prev) => ({
+          ...prev,
+          companies: prev.companies.map((c) => (c.id === incoming.id ? incoming : c)),
+        }));
+        break;
+      }
+      case 'company:status_changed': {
+        const companyId = typeof p.companyId === 'string' ? p.companyId : '';
+        if (!companyId) return;
+        setState((prev) => ({
+          ...prev,
+          companies: prev.companies.map((c) =>
+            c.id !== companyId
+              ? c
+              : {
+                  ...c,
+                  status: (p.status as Company['status']) || c.status,
+                  billingStatus: (p.billingStatus as Company['billingStatus']) || c.billingStatus,
+                  deactivatedReason:
+                    typeof p.deactivatedReason === 'string'
+                      ? p.deactivatedReason
+                      : p.deactivatedReason === null
+                        ? undefined
+                        : c.deactivatedReason,
+                  deactivatedAt:
+                    typeof p.deactivatedAt === 'string'
+                      ? p.deactivatedAt
+                      : p.deactivatedAt === null
+                        ? undefined
+                        : c.deactivatedAt,
+                  metrics: {
+                    ...c.metrics,
+                    httpStatus:
+                      typeof p.httpStatus === 'number' ? p.httpStatus : c.metrics.httpStatus,
+                    responseTimeMs:
+                      typeof p.responseTimeMs === 'number'
+                        ? p.responseTimeMs
+                        : c.metrics.responseTimeMs,
+                    lastCheckedAt: new Date().toISOString(),
+                  },
+                }
+          ),
+        }));
+        break;
+      }
+      case 'company:deleted': {
+        const companyId = typeof p.companyId === 'string' ? p.companyId : '';
+        if (!companyId) return;
+        setState((prev) => ({
+          ...prev,
+          companies: prev.companies.filter((c) => c.id !== companyId),
+          alerts: prev.alerts.filter((a) => a.companyId !== companyId),
+          backups: prev.backups.filter((b) => b.companyId !== companyId),
+          deployments: prev.deployments.filter((d) => d.companyId !== companyId),
+          tickets: prev.tickets.filter((t) => t.companyId !== companyId),
+        }));
+        break;
+      }
+      case 'ticket:created': {
+        const incoming = p.ticket as SupportTicket | undefined;
+        if (!incoming?.id) return;
+        setState((prev) =>
+          prev.tickets.some((t) => t.id === incoming.id)
+            ? prev
+            : { ...prev, tickets: [incoming, ...prev.tickets] }
+        );
+        break;
+      }
+      case 'ticket:updated': {
+        const incoming = p.ticket as SupportTicket | undefined;
+        if (!incoming?.id) return;
+        setState((prev) => ({
+          ...prev,
+          tickets: prev.tickets.map((t) => (t.id === incoming.id ? incoming : t)),
+        }));
+        break;
+      }
+      case 'ticket:email_sent': {
+        const ticketId = typeof p.ticketId === 'string' ? p.ticketId : '';
+        const email = p.email as TicketEmail | undefined;
+        if (!ticketId || !email?.id) return;
+        setState((prev) => ({
+          ...prev,
+          tickets: prev.tickets.map((t) =>
+            t.id !== ticketId || t.emails.some((e) => e.id === email.id)
+              ? t
+              : {
+                  ...t,
+                  updatedAt: email.sentAt,
+                  emails: [...t.emails, email],
+                }
+          ),
+        }));
+        break;
+      }
+      case 'webhook:delivered': {
+        const delivery = p.delivery as WebhookDeliveryRecord | undefined;
+        if (!delivery?.deliveryId) return;
+        setState((prev) =>
+          prev.webhookDeliveries.some((w) => w.deliveryId === delivery.deliveryId)
+            ? prev
+            : {
+                ...prev,
+                webhookDeliveries: [delivery, ...prev.webhookDeliveries].slice(0, 50),
+              }
+        );
+        break;
+      }
+      case 'audit:created': {
+        const entry = p.entry as AuditLogEntry | undefined;
+        if (!entry?.id) return;
+        setState((prev) =>
+          prev.auditLogs.some((l) => l.id === entry.id)
+            ? prev
+            : { ...prev, auditLogs: [entry, ...prev.auditLogs] }
+        );
+        break;
+      }
+      case 'notification:created': {
+        const notification = p.notification as WebControlState['notifications'][number] | undefined;
+        if (!notification?.id) return;
+        setState((prev) =>
+          prev.notifications.some((n) => n.id === notification.id)
+            ? prev
+            : { ...prev, notifications: [notification, ...prev.notifications] }
+        );
+        break;
+      }
+    }
+  }, []);
+
+  const { connectionState, activeClients, smtpConfigured, broadcast } =
+    useRealtime(handleRealtimeEvent);
+
   const activeUser: PlatformUser =
     state.users.find((u) => u.id === state.activeUserId) || state.users[0];
 
@@ -166,6 +341,15 @@ export default function App() {
     const ids = new Set(scopedCompanies.map((c) => c.id));
     return state.alerts.filter((a) => ids.has(a.companyId));
   }, [state.alerts, scopedCompanies]);
+
+  const scopedTickets = useMemo(() => {
+    const ids = new Set(scopedCompanies.map((c) => c.id));
+    return state.tickets.filter((t) => ids.has(t.companyId));
+  }, [state.tickets, scopedCompanies]);
+
+  const openTicketCount = scopedTickets.filter(
+    (t) => t.status === 'open' || t.status === 'in_progress'
+  ).length;
 
   const unreadCount = state.notifications.filter((n) => !n.read).length;
 
@@ -200,6 +384,31 @@ export default function App() {
     setState((prev) => {
       const target = prev.companies.find((c) => c.id === companyId);
       if (!target) return prev;
+      if (target.status === 'deactivated') {
+        return {
+          ...prev,
+          companies: prev.companies.map((c) =>
+            c.id !== companyId
+              ? c
+              : {
+                  ...c,
+                  metrics: {
+                    ...c.metrics,
+                    httpStatus: 402,
+                    responseTimeMs: 0,
+                    lastCheckedAt: now,
+                  },
+                }
+          ),
+          auditLogs: appendAudit(prev, {
+            companyId,
+            companyName: target.name,
+            category: 'billing',
+            action: 'Checked deactivated website',
+            summary: `${target.domain} returned HTTP 402 (Suspended for unpaid invoice).`,
+          }),
+        };
+      }
       const isOnlineNow = target.status === 'offline' ? Math.random() > 0.35 : true;
       const nextMs = isOnlineNow
         ? Math.max(95, Math.round((target.metrics.responseTimeMs || 220) + (Math.random() * 50 - 25)))
@@ -219,12 +428,22 @@ export default function App() {
                 latencyHistory: [
                   ...c.metrics.latencyHistory.slice(1),
                   { label: 'Now', ms: nextMs },
-                ].map((pt, i, arr) =>
-                  i === arr.length - 1 ? pt : pt.label === 'Now' ? { ...pt, label: 'Prev' } : pt
-                ),
+                ].map((pt, i, arr) => {
+                  if (i === arr.length - 1 || pt.label !== 'Now') return pt;
+                  const prevTime = new Date(c.metrics.lastCheckedAt || now);
+                  const hh = String(prevTime.getHours()).padStart(2, '0');
+                  const mm = String(prevTime.getMinutes()).padStart(2, '0');
+                  return { ...pt, label: `${hh}:${mm}` };
+                }),
               },
             }
       );
+      void broadcast('company:status_changed', {
+        companyId,
+        status: nextStatus,
+        httpStatus: isOnlineNow ? 200 : 503,
+        responseTimeMs: nextMs,
+      });
       return {
         ...prev,
         companies: updatedCompanies,
@@ -247,7 +466,7 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       companies: prev.companies.map((c) => {
-        if (c.status === 'offline') {
+        if (c.status === 'offline' || c.status === 'deactivated') {
           return { ...c, metrics: { ...c.metrics, lastCheckedAt: now } };
         }
         const jitter = Math.round(Math.random() * 34 - 17);
@@ -281,6 +500,7 @@ export default function App() {
     endpointUrl: string;
     publishPolicy: PublishPolicy;
     heroImage: string;
+    monthlyFeeZar: number;
   }) => {
     const now = new Date().toISOString();
     const id = makeId('comp');
@@ -293,6 +513,8 @@ export default function App() {
       technology: input.technology,
       hostingRegion: input.hostingRegion,
       status: 'online',
+      billingStatus: 'active',
+      monthlyFeeZar: input.monthlyFeeZar || 2500,
       publishPolicy: input.publishPolicy,
       lastPublishedAt: now,
       version: 1,
@@ -372,23 +594,42 @@ export default function App() {
       },
     };
 
+    const auditEntry: AuditLogEntry = {
+      id: makeId('log'),
+      timestamp: now,
+      actorName: activeUser.name,
+      actorRole: activeUser.role,
+      companyId: id,
+      companyName: input.name,
+      category: 'connector',
+      action: 'Registered company & connector',
+      summary: `Connected ${input.domain} using ${input.connectorType.replace('_', ' ')} adapter.`,
+    };
+
     setState((prev) => ({
       ...prev,
       companies: [newCompany, ...prev.companies],
-      auditLogs: appendAudit(prev, {
-        companyId: id,
-        companyName: input.name,
-        category: 'connector',
-        action: 'Registered company & connector',
-        summary: `Connected ${input.domain} using ${input.connectorType.replace('_', ' ')} adapter.`,
-      }),
+      auditLogs: [auditEntry, ...prev.auditLogs],
     }));
-    showToast(`${input.name} registered.`);
+    void broadcast('company:created', { company: newCompany });
+    void broadcast('audit:created', { entry: auditEntry });
+    showToast(`${input.name} added live.`);
   };
 
   const handleDeleteCompany = (id: string) => {
+    const target = state.companies.find((c) => c.id === id);
+    const auditEntry: AuditLogEntry = {
+      id: makeId('log'),
+      timestamp: new Date().toISOString(),
+      actorName: activeUser.name,
+      actorRole: activeUser.role,
+      companyId: id,
+      companyName: target?.name || id,
+      category: 'connector',
+      action: 'Removed company tenant',
+      summary: `Disconnected ${target?.domain || id} from WebControl.`,
+    };
     setState((prev) => {
-      const target = prev.companies.find((c) => c.id === id);
       const nextCompanies = prev.companies.filter((c) => c.id !== id);
       if (selectedCompanyId === id) {
         setSelectedCompanyId(nextCompanies[0]?.id || '');
@@ -399,48 +640,456 @@ export default function App() {
         alerts: prev.alerts.filter((a) => a.companyId !== id),
         backups: prev.backups.filter((b) => b.companyId !== id),
         deployments: prev.deployments.filter((d) => d.companyId !== id),
-        auditLogs: appendAudit(prev, {
-          companyId: id,
-          companyName: target?.name || id,
-          category: 'connector',
-          action: 'Removed company tenant',
-          summary: `Disconnected ${target?.domain || id} from WebControl.`,
-        }),
+        tickets: prev.tickets.filter((t) => t.companyId !== id),
+        auditLogs: [auditEntry, ...prev.auditLogs],
       };
     });
-    showToast('Company removed.');
+    void broadcast('company:deleted', { companyId: id });
+    void broadcast('audit:created', { entry: auditEntry });
+    showToast('Website removed in real time.');
   };
 
-  const handleTestConnector = (companyId: string) => {
-    const now = new Date().toISOString();
-    setState((prev) => {
-      const target = prev.companies.find((c) => c.id === companyId);
-      if (!target) return prev;
-      return {
+  const handleSendEmailReply = async (input: {
+    ticketId: string;
+    to: string;
+    subject: string;
+    body: string;
+  }) => {
+    const ticket = state.tickets.find((t) => t.id === input.ticketId);
+    const ticketNumber = ticket?.ticketNumber || 'TKT-0000';
+    try {
+      const res = await fetch('/api/realtime/tickets/send-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ticketId: input.ticketId,
+          ticketNumber,
+          to: input.to,
+          subject: input.subject,
+          body: input.body,
+          senderName: activeUser.name,
+        }),
+      });
+      const data = (await res.json()) as {
+        email?: TicketEmail;
+        smtpConfigured?: boolean;
+        error?: string;
+      };
+      if (data.email) {
+        const sentEmail = data.email;
+        setState((prev) => ({
+          ...prev,
+          tickets: prev.tickets.map((t) =>
+            t.id !== input.ticketId || t.emails.some((e) => e.id === sentEmail.id)
+              ? t
+              : { ...t, updatedAt: sentEmail.sentAt, emails: [...t.emails, sentEmail] }
+          ),
+        }));
+        if (sentEmail.deliveryStatus === 'sent') {
+          showToast(`Email sent to ${input.to}.`);
+        } else if (sentEmail.deliveryStatus === 'logged_smtp_unset') {
+          showToast('Email logged in ticket thread (configure SMTP_* in backend/.env for real inbox delivery).');
+        } else {
+          showToast(data.error || 'Email delivery failed — recorded in thread.');
+        }
+      }
+    } catch {
+      const fallbackEmail: TicketEmail = {
+        id: makeId('em'),
+        direction: 'outbound',
+        from: 'support@webcontrol.local',
+        to: input.to,
+        subject: input.subject,
+        body: input.body,
+        sentAt: new Date().toISOString(),
+        deliveryStatus: 'logged_smtp_unset',
+        senderName: activeUser.name,
+      };
+      setState((prev) => ({
         ...prev,
+        tickets: prev.tickets.map((t) =>
+          t.id !== input.ticketId
+            ? t
+            : { ...t, updatedAt: fallbackEmail.sentAt, emails: [...t.emails, fallbackEmail] }
+        ),
+      }));
+      showToast('Email saved in ticket thread.');
+    }
+  };
+
+  const handleClockTicket = (input: {
+    companyId: string;
+    reporterName: string;
+    reporterEmail: string;
+    subject: string;
+    description: string;
+    category: TicketCategory;
+    priority: TicketPriority;
+    sendEmailNow: boolean;
+  }) => {
+    const company = state.companies.find((c) => c.id === input.companyId);
+    if (!company) return;
+    const now = new Date().toISOString();
+    const ticketId = makeId('tkt');
+    const ticketNumber = `TKT-${1043 + state.tickets.length}`;
+    const newTicket: SupportTicket = {
+      id: ticketId,
+      ticketNumber,
+      companyId: company.id,
+      companyName: company.name,
+      companyDomain: company.domain,
+      reporterName: input.reporterName,
+      reporterEmail: input.reporterEmail,
+      subject: input.subject,
+      description: input.description,
+      category: input.category,
+      priority: input.priority,
+      status: 'open',
+      assignedTo: activeUser.name,
+      createdAt: now,
+      updatedAt: now,
+      emails: [],
+    };
+    const auditEntry: AuditLogEntry = {
+      id: makeId('log'),
+      timestamp: now,
+      actorName: activeUser.name,
+      actorRole: activeUser.role,
+      companyId: company.id,
+      companyName: company.name,
+      category: 'ticket',
+      action: `Clocked ticket ${ticketNumber}`,
+      summary: `${input.subject} (${input.priority} priority).`,
+    };
+    const notification: WebControlState['notifications'][number] = {
+      id: makeId('nt'),
+      severity: input.priority === 'critical' ? 'critical' : 'warning',
+      title: `New ticket ${ticketNumber}: ${company.name}`,
+      body: input.subject,
+      companyId: company.id,
+      createdAt: now,
+      read: false,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      tickets: [newTicket, ...prev.tickets],
+      auditLogs: [auditEntry, ...prev.auditLogs],
+      notifications: [notification, ...prev.notifications],
+    }));
+    void broadcast('ticket:created', { ticket: newTicket });
+    void broadcast('audit:created', { entry: auditEntry });
+    void broadcast('notification:created', { notification });
+    showToast(`Ticket ${ticketNumber} clocked.`);
+
+    if (input.sendEmailNow) {
+      void handleSendEmailReply({
+        ticketId,
+        to: input.reporterEmail,
+        subject: input.subject,
+        body: `Hello ${input.reporterName},\n\nWe have clocked support ticket ${ticketNumber} for ${company.domain}.\n\nSummary: ${input.description}\n\nOur team is reviewing this right away and will follow up shortly.\n\nRegards,\n${activeUser.name} · WebControl Support`,
+      });
+    }
+  };
+
+  const handleUpdateTicketStatus = (ticketId: string, status: TicketStatus) => {
+    const existing = state.tickets.find((t) => t.id === ticketId);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const updated: SupportTicket = { ...existing, status, updatedAt: now };
+    const auditEntry: AuditLogEntry = {
+      id: makeId('log'),
+      timestamp: now,
+      actorName: activeUser.name,
+      actorRole: activeUser.role,
+      companyId: existing.companyId,
+      companyName: existing.companyName,
+      category: 'ticket',
+      action: `Marked ${existing.ticketNumber} ${status.replace('_', ' ')}`,
+      summary: existing.subject,
+    };
+    setState((prev) => ({
+      ...prev,
+      tickets: prev.tickets.map((t) => (t.id === ticketId ? updated : t)),
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+    void broadcast('ticket:updated', { ticket: updated });
+    void broadcast('audit:created', { entry: auditEntry });
+    showToast(`Ticket ${existing.ticketNumber} updated.`);
+  };
+
+  const handleLogIncomingReply = (input: {
+    ticketId: string;
+    from: string;
+    subject: string;
+    body: string;
+  }) => {
+    const email: TicketEmail = {
+      id: makeId('em'),
+      direction: 'inbound',
+      from: input.from,
+      to: 'support@webcontrol.local',
+      subject: input.subject,
+      body: input.body,
+      sentAt: new Date().toISOString(),
+      deliveryStatus: 'received',
+    };
+    setState((prev) => ({
+      ...prev,
+      tickets: prev.tickets.map((t) =>
+        t.id !== input.ticketId
+          ? t
+          : { ...t, updatedAt: email.sentAt, emails: [...t.emails, email] }
+      ),
+    }));
+    void broadcast('ticket:email_sent', { ticketId: input.ticketId, email });
+    showToast('Client reply logged in thread.');
+  };
+
+  const handleDeactivateCompany = (
+    companyId: string,
+    reason: string,
+    createTicketAndEmail: boolean
+  ) => {
+    const target = state.companies.find((c) => c.id === companyId);
+    if (!target) return;
+    const now = new Date().toISOString();
+    const auditEntry: AuditLogEntry = {
+      id: makeId('log'),
+      timestamp: now,
+      actorName: activeUser.name,
+      actorRole: activeUser.role,
+      companyId,
+      companyName: target.name,
+      category: 'billing',
+      action: 'Deactivated website in real time',
+      summary: `${target.domain} suspended (HTTP 402): ${reason}`,
+    };
+    const notification: WebControlState['notifications'][number] = {
+      id: makeId('nt'),
+      severity: 'critical',
+      title: `Website deactivated: ${target.domain}`,
+      body: reason,
+      companyId,
+      createdAt: now,
+      read: false,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      companies: prev.companies.map((c) =>
+        c.id !== companyId
+          ? c
+          : {
+              ...c,
+              status: 'deactivated',
+              billingStatus: 'suspended',
+              deactivatedReason: reason,
+              deactivatedAt: now,
+              metrics: {
+                ...c.metrics,
+                httpStatus: 402,
+                responseTimeMs: 0,
+                lastCheckedAt: now,
+              },
+            }
+      ),
+      auditLogs: [auditEntry, ...prev.auditLogs],
+      notifications: [notification, ...prev.notifications],
+    }));
+
+    void broadcast('company:status_changed', {
+      companyId,
+      status: 'deactivated',
+      billingStatus: 'suspended',
+      deactivatedReason: reason,
+      deactivatedAt: now,
+      httpStatus: 402,
+      responseTimeMs: 0,
+    });
+    void broadcast('audit:created', { entry: auditEntry });
+    void broadcast('notification:created', { notification });
+
+    void dispatchWebhook(target, 'site.deactivated', {
+      status: 'deactivated',
+      httpStatus: 402,
+      reason,
+      monthlyFeeZar: target.monthlyFeeZar,
+      deactivatedAt: now,
+    });
+
+    if (createTicketAndEmail) {
+      handleClockTicket({
+        companyId,
+        reporterName: `${target.name} Accounts`,
+        reporterEmail: target.content.contactEmail || `accounts@${target.domain}`,
+        subject: `Website suspended — unpaid invoice (${target.domain})`,
+        description: `Your website ${target.domain} has been deactivated in real time. Reason: ${reason}. Outstanding monthly service fee: R${target.monthlyFeeZar.toLocaleString('en-ZA')}/mo. Please settle payment so we can reactivate your website immediately.`,
+        category: 'billing',
+        priority: 'high',
+        sendEmailNow: true,
+      });
+    }
+
+    showToast(`${target.domain} deactivated in real time.`);
+  };
+
+  const handleReactivateCompany = (companyId: string) => {
+    const target = state.companies.find((c) => c.id === companyId);
+    if (!target) return;
+    const now = new Date().toISOString();
+    const auditEntry: AuditLogEntry = {
+      id: makeId('log'),
+      timestamp: now,
+      actorName: activeUser.name,
+      actorRole: activeUser.role,
+      companyId,
+      companyName: target.name,
+      category: 'billing',
+      action: 'Reactivated website in real time',
+      summary: `Restored ${target.domain} online (HTTP 200) and marked billing active.`,
+    };
+    setState((prev) => ({
+      ...prev,
+      companies: prev.companies.map((c) =>
+        c.id !== companyId
+          ? c
+          : {
+              ...c,
+              status: 'online',
+              billingStatus: 'active',
+              deactivatedReason: undefined,
+              deactivatedAt: undefined,
+              metrics: {
+                ...c.metrics,
+                httpStatus: 200,
+                responseTimeMs: 185,
+                lastCheckedAt: now,
+              },
+            }
+      ),
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
+
+    void broadcast('company:status_changed', {
+      companyId,
+      status: 'online',
+      billingStatus: 'active',
+      deactivatedReason: null,
+      deactivatedAt: null,
+      httpStatus: 200,
+      responseTimeMs: 185,
+    });
+    void broadcast('audit:created', { entry: auditEntry });
+    void dispatchWebhook(target, 'site.reactivated', {
+      status: 'online',
+      httpStatus: 200,
+      reactivatedAt: now,
+    });
+    showToast(`${target.domain} reactivated live.`);
+  };
+
+  const dispatchWebhook = async (
+    target: Company,
+    event: WebhookEventType,
+    data: Record<string, unknown>
+  ): Promise<WebhookDeliveryRecord | null> => {
+    try {
+      const res = await fetch('/api/webhooks/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          companyId: target.id,
+          domain: target.domain,
+          endpointUrl: target.connector.endpointUrl,
+          event,
+          actorName: activeUser.name,
+          data,
+        }),
+      });
+      const json = (await res.json()) as { delivery?: WebhookDeliveryRecord };
+      const delivery = json.delivery;
+      if (!delivery) return null;
+
+      setState((prev) => ({
+        ...prev,
+        webhookDeliveries: prev.webhookDeliveries.some(
+          (w) => w.deliveryId === delivery.deliveryId
+        )
+          ? prev.webhookDeliveries
+          : [delivery, ...prev.webhookDeliveries].slice(0, 50),
         companies: prev.companies.map((c) =>
-          c.id !== companyId
+          c.id !== target.id
             ? c
             : {
                 ...c,
                 connector: {
                   ...c.connector,
-                  verified: true,
-                  webhookActive: true,
-                  lastVerifiedAt: now,
+                  verified: delivery.status === 'delivered',
+                  webhookActive: delivery.status === 'delivered',
+                  lastVerifiedAt: delivery.timestamp,
                 },
               }
         ),
         auditLogs: appendAudit(prev, {
-          companyId,
+          companyId: target.id,
           companyName: target.name,
           category: 'connector',
-          action: 'Verified connector handshake',
-          summary: `Authenticated endpoint ${target.connector.endpointUrl}.`,
+          action: `Webhook ${event} (${delivery.status})`,
+          summary:
+            delivery.status === 'delivered'
+              ? `Delivered HTTP ${delivery.httpStatus} in ${delivery.latencyMs} ms to ${delivery.endpointUrl}.`
+              : delivery.error || `Webhook delivery failed for ${delivery.endpointUrl}.`,
         }),
-      };
+      }));
+
+      if (delivery.status === 'delivered') {
+        showToast(
+          `Webhook ${event} delivered (HTTP ${delivery.httpStatus} · ${delivery.latencyMs} ms).`
+        );
+      } else if (delivery.status === 'blocked_ssrf') {
+        showToast('Webhook blocked: endpoint must be a public http/https URL.');
+      } else {
+        showToast(delivery.error || `Webhook ${event} failed to deliver.`);
+      }
+      return delivery;
+    } catch {
+      showToast(`Unable to reach backend webhook dispatcher for ${event}.`);
+      return null;
+    }
+  };
+
+  const handleUpdateEndpointUrl = (companyId: string, endpointUrl: string) => {
+    const target = state.companies.find((c) => c.id === companyId);
+    if (!target) return;
+    const updated: Company = {
+      ...target,
+      connector: { ...target.connector, endpointUrl },
+    };
+    setState((prev) => ({
+      ...prev,
+      companies: prev.companies.map((c) => (c.id === companyId ? updated : c)),
+      auditLogs: appendAudit(prev, {
+        companyId,
+        companyName: target.name,
+        category: 'connector',
+        action: 'Updated webhook endpoint URL',
+        summary: `Configured outbound webhook target to ${endpointUrl}.`,
+      }),
+    }));
+    void broadcast('company:updated', { company: updated });
+    showToast('Webhook endpoint URL saved.');
+  };
+
+  const handleTestConnector = (companyId: string) => {
+    const target = state.companies.find((c) => c.id === companyId);
+    if (!target) return;
+    showToast(`Sending signed webhook ping to ${target.connector.endpointUrl}…`);
+    void dispatchWebhook(target, 'connector.ping', {
+      domain: target.domain,
+      status: target.status,
+      version: target.version,
     });
-    showToast('Connector handshake verified.');
   };
 
   const handleRotateToken = (companyId: string) => {
@@ -541,18 +1190,26 @@ export default function App() {
         },
       };
 
+      const updatedCompany: Company = {
+        ...target,
+        ...draft,
+        version: target.version + 1,
+        lastPublishedAt: now,
+        pendingChange: undefined,
+      };
+      void broadcast('company:updated', { company: updatedCompany });
+      void dispatchWebhook(updatedCompany, 'site.published', {
+        version: updatedCompany.version,
+        summary,
+        content: updatedCompany.content,
+        sections: updatedCompany.sections,
+        menus: updatedCompany.menus,
+        seo: updatedCompany.seo,
+      });
       return {
         ...prev,
         companies: prev.companies.map((c) =>
-          c.id !== companyId
-            ? c
-            : {
-                ...c,
-                ...draft,
-                version: c.version + 1,
-                lastPublishedAt: now,
-                pendingChange: undefined,
-              }
+          c.id !== companyId ? c : updatedCompany
         ),
         backups: [preBackup, ...prev.backups],
         deployments: [
@@ -578,7 +1235,7 @@ export default function App() {
         }),
       };
     });
-    showToast(forceApproval ? 'Draft submitted for approval.' : 'Changes published live.');
+    showToast(forceApproval ? 'Draft submitted for approval.' : 'Changes published & webhook dispatched.');
   };
 
   const handleApprovePending = (companyId: string) => {
@@ -702,51 +1359,64 @@ export default function App() {
   };
 
   const handleTriggerDeploy = (companyId: string, message: string) => {
+    const target = state.companies.find((c) => c.id === companyId);
+    if (!target) return;
     const now = new Date().toISOString();
     const ref = `main@${Math.random().toString(16).slice(2, 9)}`;
-    setState((prev) => {
-      const target = prev.companies.find((c) => c.id === companyId);
-      if (!target) return prev;
-      return {
+    const depId = makeId('dep');
+
+    setState((prev) => ({
+      ...prev,
+      deployments: [
+        {
+          id: depId,
+          companyId,
+          commitRef: ref,
+          message,
+          environment: 'production',
+          status: 'running',
+          triggeredBy: activeUser.name,
+          durationSec: 0,
+          createdAt: now,
+        },
+        ...prev.deployments,
+      ],
+    }));
+
+    showToast(`Dispatching live deploy webhook to ${target.connector.endpointUrl}…`);
+    void dispatchWebhook(target, 'site.deployed', {
+      commitRef: ref,
+      message,
+      version: target.version,
+      environment: 'production',
+    }).then((delivery) => {
+      const ok = delivery?.status === 'delivered';
+      const durationSec = delivery ? Math.max(1, Math.round(delivery.latencyMs / 1000)) : 0;
+      setState((prev) => ({
         ...prev,
-        companies: prev.companies.map((c) =>
-          c.id !== companyId
-            ? c
+        deployments: prev.deployments.map((d) =>
+          d.id !== depId
+            ? d
             : {
-                ...c,
-                status: 'online',
-                metrics: {
-                  ...c.metrics,
-                  httpStatus: 200,
-                  responseTimeMs: c.metrics.responseTimeMs || 195,
-                  lastCheckedAt: now,
-                },
+                ...d,
+                status: ok ? 'succeeded' : 'failed',
+                durationSec,
+                message: ok
+                  ? `${message} (HTTP ${delivery.httpStatus})`
+                  : `${message} — ${delivery?.error || 'Webhook failed'}`,
               }
         ),
-        deployments: [
-          {
-            id: makeId('dep'),
-            companyId,
-            commitRef: ref,
-            message,
-            environment: 'production',
-            status: 'succeeded',
-            triggeredBy: activeUser.name,
-            durationSec: 31,
-            createdAt: now,
-          },
-          ...prev.deployments,
-        ],
         auditLogs: appendAudit(prev, {
           companyId,
           companyName: target.name,
           category: 'deployment',
-          action: 'Triggered production deploy',
-          summary: `${message} (${ref})`,
+          action: ok ? 'Deploy webhook succeeded' : 'Deploy webhook failed',
+          summary: ok
+            ? `${message} (${ref}, HTTP ${delivery.httpStatus})`
+            : `${message} (${ref}) — ${delivery?.error || 'Remote endpoint unreachable'}`,
         }),
-      };
+      }));
     });
-    showToast('Deployment succeeded.');
   };
 
   const handleUpdateAlertState = (alertId: string, nextState: SecurityAlert['state']) => {
@@ -905,10 +1575,16 @@ export default function App() {
     showToast('Documents reset to defaults.');
   };
 
-  const navItems: { id: ViewId; label: string; icon: React.ReactNode }[] = [
+  const navItems: { id: ViewId; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: 'companies', label: 'Companies', icon: <Building2 className="h-4 w-4" /> },
     { id: 'monitoring', label: 'Monitoring & Security', icon: <Activity className="h-4 w-4" /> },
+    {
+      id: 'tickets',
+      label: 'Support Tickets',
+      icon: <LifeBuoy className="h-4 w-4" />,
+      badge: openTicketCount > 0 ? openTicketCount : undefined,
+    },
     { id: 'users', label: 'Users & Permissions', icon: <Users className="h-4 w-4" /> },
     { id: 'activity', label: 'Activity Log', icon: <History className="h-4 w-4" /> },
     { id: 'docs', label: 'Specs & Docs', icon: <FileText className="h-4 w-4" /> },
@@ -961,7 +1637,12 @@ export default function App() {
               }`}
             >
               {item.icon}
-              <span>{item.label}</span>
+              <span className="flex-1 text-left">{item.label}</span>
+              {item.badge !== undefined && (
+                <span className="font-mono text-[10px] tabular-nums opacity-80">
+                  {item.badge}
+                </span>
+              )}
             </button>
           );
         })}
@@ -989,10 +1670,12 @@ export default function App() {
                       ? 'text-emerald-700 dark:text-emerald-400'
                       : c.status === 'degraded'
                         ? 'text-amber-700 dark:text-amber-400'
-                        : 'text-red-700 dark:text-red-400'
+                        : c.status === 'deactivated'
+                          ? 'text-rose-700 dark:text-rose-400'
+                          : 'text-red-700 dark:text-red-400'
                   }`}
                 >
-                  {c.status}
+                  {c.status === 'deactivated' ? 'suspended' : c.status}
                 </span>
               </button>
             ))}
@@ -1079,7 +1762,14 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="hidden sm:inline text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
+              {connectionState === 'connected'
+                ? `Live sync${activeClients > 1 ? ` · ${activeClients} sessions` : ''}`
+                : connectionState === 'reconnecting'
+                  ? 'Reconnecting'
+                  : 'Sync offline'}
+            </span>
             <button
               type="button"
               onClick={() => setDark((d) => !d)}
@@ -1111,6 +1801,7 @@ export default function App() {
               companies={scopedCompanies}
               alerts={scopedAlerts}
               auditLogs={state.auditLogs}
+              openTicketCount={openTicketCount}
               canPublish={activeUser.permissions.publish_live}
               onManageCompany={openCompanyWorkspace}
               onRunFleetCheck={handleRunFleetCheck}
@@ -1127,6 +1818,8 @@ export default function App() {
               canManage={activeUser.permissions.deploy_code}
               onAddCompany={handleAddCompany}
               onDeleteCompany={handleDeleteCompany}
+              onDeactivateCompany={handleDeactivateCompany}
+              onReactivateCompany={handleReactivateCompany}
               onManageCompany={openCompanyWorkspace}
               onTestConnector={handleTestConnector}
               onRotateToken={handleRotateToken}
@@ -1151,6 +1844,10 @@ export default function App() {
               onTestConnector={handleTestConnector}
               onRotateToken={handleRotateToken}
               onUpdatePolicy={handleUpdatePolicy}
+              onUpdateEndpointUrl={handleUpdateEndpointUrl}
+              webhookDeliveries={state.webhookDeliveries}
+              onDeactivateCompany={handleDeactivateCompany}
+              onReactivateCompany={handleReactivateCompany}
             />
           )}
 
@@ -1168,6 +1865,18 @@ export default function App() {
                 showToast('Notification rules updated.');
               }}
               onManageCompany={openCompanyWorkspace}
+            />
+          )}
+
+          {view === 'tickets' && (
+            <TicketsView
+              tickets={scopedTickets}
+              companies={scopedCompanies}
+              smtpConfigured={smtpConfigured}
+              onClockTicket={handleClockTicket}
+              onUpdateTicketStatus={handleUpdateTicketStatus}
+              onSendEmailReply={handleSendEmailReply}
+              onLogIncomingReply={handleLogIncomingReply}
             />
           )}
 

@@ -19,13 +19,14 @@ interface OverviewViewProps {
   companies: Company[];
   alerts: SecurityAlert[];
   auditLogs: AuditLogEntry[];
+  openTicketCount: number;
   canPublish: boolean;
   onManageCompany: (id: string) => void;
   onRunFleetCheck: () => void;
   onRunSiteCheck: (id: string) => void;
   onApprovePending: (companyId: string) => void;
   onRejectPending: (companyId: string) => void;
-  onNavigateView: (view: 'companies' | 'monitoring' | 'activity' | 'docs') => void;
+  onNavigateView: (view: 'companies' | 'monitoring' | 'tickets' | 'activity' | 'docs') => void;
 }
 
 const CHART_COLORS = ['#1D4ED8', '#0F766E', '#B91C1C', '#7C3AED', '#B45309'];
@@ -34,6 +35,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   companies,
   alerts,
   auditLogs,
+  openTicketCount,
   canPublish,
   onManageCompany,
   onRunFleetCheck,
@@ -48,11 +50,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
   const onlineCount = companies.filter((c) => c.status === 'online').length;
   const offlineCount = companies.filter((c) => c.status === 'offline').length;
+  const deactivatedCount = companies.filter((c) => c.status === 'deactivated').length;
   const openCriticalAlerts = alerts.filter((a) => a.state !== 'resolved').length;
   const pendingApprovals = companies.filter((c) => Boolean(c.pendingChange));
 
   const avgResponseMs = useMemo(() => {
-    const active = companies.filter((c) => c.status !== 'offline' && c.metrics.responseTimeMs > 0);
+    const active = companies.filter(
+      (c) => c.status !== 'offline' && c.status !== 'deactivated' && c.metrics.responseTimeMs > 0
+    );
     if (!active.length) return 0;
     return Math.round(
       active.reduce((sum, c) => sum + c.metrics.responseTimeMs, 0) / active.length
@@ -121,6 +126,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {onlineCount} online · {offlineCount} offline
+            {deactivatedCount > 0 ? ` · ${deactivatedCount} suspended` : ''}
           </p>
         </div>
         <div className="p-5">
@@ -149,15 +155,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </button>
         </div>
         <div className="p-5">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Pending approvals</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Open support tickets</p>
           <p className="mt-1.5 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50 tabular-nums">
-            {pendingApprovals.length}
+            {openTicketCount}
           </p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {pendingApprovals.length > 0
-              ? 'Draft changes awaiting review'
-              : 'All published changes synced'}
-          </p>
+          <button
+            type="button"
+            onClick={() => onNavigateView('tickets')}
+            className="mt-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap"
+          >
+            {openTicketCount > 0 ? 'Respond to tickets' : 'Clock a new ticket'}
+          </button>
         </div>
       </div>
 
@@ -184,7 +192,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               />
             </div>
             <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
-              {(['all', 'online', 'offline'] as const).map((st) => (
+              {(['all', 'online', 'offline', 'deactivated'] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
@@ -261,7 +269,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       {company.metrics.uptimePercent.toFixed(2)}%
                     </td>
                     <td className="px-4 py-3.5 text-right font-mono text-xs text-slate-700 dark:text-slate-300 tabular-nums align-middle">
-                      {company.status === 'offline' ? '—' : `${company.metrics.responseTimeMs} ms`}
+                      {company.status === 'offline' || company.status === 'deactivated'
+                        ? '—'
+                        : `${company.metrics.responseTimeMs} ms`}
                     </td>
                     <td
                       className={`px-4 py-3.5 text-right font-mono text-xs tabular-nums align-middle ${

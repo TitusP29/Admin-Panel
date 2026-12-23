@@ -108,7 +108,11 @@ const CompanySchema = new Schema(
     domain: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 180 },
     technology: { type: String, default: 'Custom Web App', maxlength: 100 },
     hostingRegion: { type: String, default: 'Johannesburg (af-south-1)', maxlength: 80 },
-    status: { type: String, enum: ['online', 'degraded', 'offline'], default: 'online' },
+    status: { type: String, enum: ['online', 'degraded', 'offline', 'deactivated'], default: 'online' },
+    billingStatus: { type: String, enum: ['active', 'overdue', 'suspended'], default: 'active' },
+    monthlyFeeZar: { type: Number, default: 2500 },
+    deactivatedReason: { type: String, default: '', maxlength: 300 },
+    deactivatedAt: { type: Date, default: null },
     publishPolicy: {
       type: String,
       enum: ['approval_required', 'auto_publish', 'hybrid'],
@@ -152,6 +156,56 @@ const CompanySchema = new Schema(
       summary: { type: String, maxlength: 400 },
       draft: { type: Schema.Types.Mixed },
     },
+  },
+  { timestamps: true }
+);
+
+const TicketEmailSchema = new Schema(
+  {
+    id: { type: String, required: true },
+    direction: { type: String, enum: ['outbound', 'inbound'], required: true },
+    from: { type: String, required: true, maxlength: 180 },
+    to: { type: String, required: true, maxlength: 180 },
+    subject: { type: String, required: true, maxlength: 200 },
+    body: { type: String, required: true, maxlength: 4000 },
+    sentAt: { type: Date, default: Date.now },
+    deliveryStatus: {
+      type: String,
+      enum: ['sent', 'logged_smtp_unset', 'received', 'failed'],
+      default: 'logged_smtp_unset',
+    },
+    messageId: { type: String, default: '' },
+  },
+  { _id: false }
+);
+
+const TicketSchema = new Schema(
+  {
+    ticketNumber: { type: String, required: true, unique: true, maxlength: 30 },
+    companyId: { type: Schema.Types.ObjectId, ref: 'Company', required: true, index: true },
+    companyName: { type: String, required: true, maxlength: 140 },
+    companyDomain: { type: String, required: true, maxlength: 180 },
+    reporterName: { type: String, required: true, maxlength: 120 },
+    reporterEmail: { type: String, required: true, maxlength: 180 },
+    subject: { type: String, required: true, maxlength: 200 },
+    description: { type: String, required: true, maxlength: 4000 },
+    category: {
+      type: String,
+      enum: ['downtime', 'billing', 'content', 'security', 'performance', 'other'],
+      default: 'downtime',
+    },
+    priority: {
+      type: String,
+      enum: ['low', 'medium', 'high', 'critical'],
+      default: 'high',
+    },
+    status: {
+      type: String,
+      enum: ['open', 'in_progress', 'waiting_client', 'resolved', 'closed'],
+      default: 'open',
+    },
+    assignedTo: { type: String, default: 'Nadia Patel', maxlength: 120 },
+    emails: { type: [TicketEmailSchema], default: [] },
   },
   { timestamps: true }
 );
@@ -218,7 +272,7 @@ const AuditLogSchema = new Schema(
     companyName: { type: String, required: true, maxlength: 140 },
     category: {
       type: String,
-      enum: ['content', 'seo', 'menu', 'deployment', 'backup', 'security', 'connector', 'access'],
+      enum: ['content', 'seo', 'menu', 'deployment', 'backup', 'security', 'connector', 'access', 'billing', 'ticket'],
       required: true,
     },
     action: { type: String, required: true, maxlength: 160 },
@@ -232,6 +286,7 @@ AuditLogSchema.index({ timestamp: -1 });
 
 export const UserModel = mongoose.models.User || mongoose.model('User', UserSchema);
 export const CompanyModel = mongoose.models.Company || mongoose.model('Company', CompanySchema);
+export const TicketModel = mongoose.models.Ticket || mongoose.model('Ticket', TicketSchema);
 export const BackupModel = mongoose.models.Backup || mongoose.model('Backup', BackupSchema);
 export const DeploymentModel = mongoose.models.Deployment || mongoose.model('Deployment', DeploymentSchema);
 export const SecurityAlertModel = mongoose.models.SecurityAlert || mongoose.model('SecurityAlert', SecurityAlertSchema);

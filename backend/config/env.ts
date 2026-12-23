@@ -17,6 +17,10 @@ const rawAllowedOrigins = (process.env.ALLOWED_ORIGINS || '')
   .map((s) => s.trim())
   .filter(Boolean);
 
+const smtpHost = process.env.SMTP_HOST || '';
+const smtpUser = process.env.SMTP_USER || '';
+const smtpPass = process.env.SMTP_PASS || '';
+
 export const serverEnv = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: Number(process.env.PORT || 3000),
@@ -27,10 +31,19 @@ export const serverEnv = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '15m',
   connectorEncryptionKey: process.env.CONNECTOR_ENCRYPTION_KEY || ephemeralEncKey,
   allowedOrigins: rawAllowedOrigins,
+  smtp: {
+    host: smtpHost,
+    port: Number(process.env.SMTP_PORT || 587),
+    secure: process.env.SMTP_SECURE === 'true',
+    user: smtpUser,
+    pass: smtpPass,
+    from: process.env.SMTP_FROM || 'support@webcontrol.local',
+  },
   flags: {
     mongodbConfigured: Boolean(process.env.MONGODB_URI || process.env.DATABASE_URL),
     jwtSecretConfigured: Boolean(process.env.JWT_SECRET),
     encryptionKeyConfigured: Boolean(process.env.CONNECTOR_ENCRYPTION_KEY),
     geminiApiKeyConfigured: Boolean(process.env.GEMINI_API_KEY),
+    smtpConfigured: Boolean(smtpHost && smtpUser && smtpPass),
   },
 } as const;

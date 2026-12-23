@@ -1,4 +1,5 @@
 import express, { Request, Response, NextFunction } from 'express';
+import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
@@ -10,6 +11,7 @@ import {
   mongoSanitizeMiddleware,
   securityHeaders,
 } from './middleware/security.ts';
+import { initRealtimeHub } from './realtime/hub.ts';
 import { apiRouter } from './routes/api.ts';
 
 const rootDir = process.cwd();
@@ -18,6 +20,7 @@ const distDir = path.resolve(rootDir, 'dist');
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -41,7 +44,7 @@ async function startServer() {
     const vite = await createViteServer({
       root: frontendDir,
       configFile: path.resolve(rootDir, 'vite.config.ts'),
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -62,15 +65,20 @@ async function startServer() {
     res.status(500).json({ error: 'An unexpected server error occurred.' });
   });
 
+  // Attach real-time WebSocket hub on /ws/realtime sharing port 3000
+  initRealtimeHub(httpServer);
+
   // Connect MongoDB without blocking startup when MONGODB_URI isn't configured yet
   void connectDatabase();
 
-  const server = app.listen(serverEnv.port, '0.0.0.0', () => {
-    console.log(`WebControl server running at http://0.0.0.0:${serverEnv.port}`);
+  httpServer.listen(serverEnv.port, '0.0.0.0', () => {
+    console.log(
+      `WebControl server & real-time WS hub running at http://0.0.0.0:${serverEnv.port}`
+    );
   });
 
   const shutdown = async () => {
-    server.close(async () => {
+    httpServer.close(async () => {
       await disconnectDatabase();
       process.exit(0);
     });

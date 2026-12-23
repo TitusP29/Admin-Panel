@@ -2,9 +2,12 @@ import { Router, Request, Response } from 'express';
 import { serverEnv } from '../config/env.ts';
 import { isDatabaseConnected } from '../config/db.ts';
 import { isSafeExternalUrl } from '../middleware/security.ts';
+import { getActiveClientCount } from '../realtime/hub.ts';
 import { authRouter } from './auth.ts';
 import { companiesRouter } from './companies.ts';
 import { securityRouter } from './security.ts';
+import { realtimeRouter } from './realtime.ts';
+import { webhooksRouter } from './webhooks.ts';
 
 export const apiRouter = Router();
 
@@ -13,6 +16,8 @@ apiRouter.get('/health', (_req: Request, res: Response) => {
     status: 'ok',
     service: 'webcontrol-backend',
     database: isDatabaseConnected() ? 'connected' : 'disconnected',
+    smtpConfigured: serverEnv.flags.smtpConfigured,
+    activeClients: getActiveClientCount(),
     timestamp: new Date().toISOString(),
   });
 });
@@ -27,6 +32,7 @@ apiRouter.get('/config/status', (_req: Request, res: Response) => {
       jwtSecret: serverEnv.flags.jwtSecretConfigured,
       connectorEncryptionKey: serverEnv.flags.encryptionKeyConfigured,
       geminiApiKey: serverEnv.flags.geminiApiKeyConfigured,
+      smtpConfigured: serverEnv.flags.smtpConfigured,
     },
   });
 });
@@ -56,6 +62,8 @@ apiRouter.post('/connectors/validate-url', (req: Request, res: Response) => {
   });
 });
 
+apiRouter.use('/realtime', realtimeRouter);
+apiRouter.use('/webhooks', webhooksRouter);
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/companies', companiesRouter);
 apiRouter.use('/', securityRouter);

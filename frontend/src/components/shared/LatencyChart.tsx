@@ -69,7 +69,7 @@ export const LatencyChart: React.FC<LatencyChartProps> = ({ series, height = 210
 
           {labels.map((label, i) => (
             <text
-              key={label}
+              key={`lbl-${i}-${label}`}
               x={xFor(i)}
               y={height - 8}
               textAnchor="middle"
@@ -95,7 +95,7 @@ export const LatencyChart: React.FC<LatencyChartProps> = ({ series, height = 210
                 />
                 {s.points.map((p, i) => (
                   <circle
-                    key={p.label}
+                    key={`dot-${i}-${p.label}`}
                     cx={xFor(i)}
                     cy={yFor(p.ms)}
                     r={hoverIdx === i ? 4.5 : 2.5}
@@ -123,7 +123,7 @@ export const LatencyChart: React.FC<LatencyChartProps> = ({ series, height = 210
             const colW = labels.length > 1 ? chartW / (labels.length - 1) : chartW;
             return (
               <rect
-                key={`hit-${label}`}
+                key={`hit-${i}-${label}`}
                 x={xFor(i) - colW / 2}
                 y={padTop}
                 width={colW}

@@ -4,11 +4,14 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Ban,
   Check,
+  Copy,
   Eye,
   EyeOff,
   KeyRound,
   Plus,
+  Power,
   RefreshCw,
   Rocket,
   Save,
@@ -24,6 +27,7 @@ import {
   SiteContent,
   SiteSection,
   SeoSettings,
+  WebhookDeliveryRecord,
 } from '../../types/webcontrol';
 import { BANNER_GALLERY } from '../../data/seedData';
 import {
@@ -70,6 +74,10 @@ interface CompanyWorkspaceProps {
   onTestConnector: (companyId: string) => void;
   onRotateToken: (companyId: string) => void;
   onUpdatePolicy: (companyId: string, policy: PublishPolicy) => void;
+  onUpdateEndpointUrl: (companyId: string, endpointUrl: string) => void;
+  webhookDeliveries: WebhookDeliveryRecord[];
+  onDeactivateCompany: (id: string, reason: string, createTicketAndEmail: boolean) => void;
+  onReactivateCompany: (id: string) => void;
 }
 
 const TABS: { id: WorkspaceTab; label: string }[] = [
@@ -98,6 +106,10 @@ export const CompanyWorkspace: React.FC<CompanyWorkspaceProps> = ({
   onTestConnector,
   onRotateToken,
   onUpdatePolicy,
+  onUpdateEndpointUrl,
+  webhookDeliveries,
+  onDeactivateCompany,
+  onReactivateCompany,
 }) => {
   const [tab, setTab] = useState<WorkspaceTab>('content');
   const [content, setContent] = useState<SiteContent>(company.content);
@@ -116,6 +128,14 @@ export const CompanyWorkspace: React.FC<CompanyWorkspaceProps> = ({
 
   const [backupLabel, setBackupLabel] = useState('');
   const [deployMsg, setDeployMsg] = useState('');
+  const [endpointDraft, setEndpointDraft] = useState(company.connector.endpointUrl);
+  const [snippetTab, setSnippetTab] = useState<'node' | 'wordpress'>('node');
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
+  const [showDeactivateModal, setShowDeactivateModal] = useState(false);
+  const [deactivateReason, setDeactivateReason] = useState(
+    'Unpaid monthly website hosting & management invoice'
+  );
+  const [autoClockTicket, setAutoClockTicket] = useState(true);
 
   useEffect(() => {
     setContent(company.content);
@@ -125,11 +145,84 @@ export const CompanyWorkspace: React.FC<CompanyWorkspaceProps> = ({
     setDirty(false);
   }, [company.id, company.version, company.lastPublishedAt]);
 
+  useEffect(() => {
+    setEndpointDraft(company.connector.endpointUrl);
+  }, [company.id, company.connector.endpointUrl]);
+
   const canEdit = permissions.edit_content;
   const canPublish =
     permissions.publish_live && company.publishPolicy !== 'approval_required';
   const companyBackups = backups.filter((b) => b.companyId === company.id);
   const companyDeploys = deployments.filter((d) => d.companyId === company.id);
+  const companyWebhooks = webhookDeliveries.filter((w) => w.companyId === company.id);
+
+  const nodeConnectorSnippet = `// Client site connector (Express) — verifies HMAC-SHA256 webhook from WebControl
+import crypto from 'crypto';
+import express from 'express';
+
+const app = express();
+let siteStatus = 'online'; // persisted in your DB/cache in production
+let suspensionReason = '';
+
+app.use('/api/webcontrol', express.raw({ type: 'application/json' }));
+
+app.post('/api/webcontrol', (req, res) => {
+  const sig = req.header('X-WebControl-Signature') || '';
+  const ts = req.header('X-WebControl-Timestamp') || '';
+  const rawBody = req.body.toString('utf8');
+  const secret = process.env.WEBCONTROL_SIGNING_SECRET;
+  if (!secret) return res.status(500).json({ error: 'Missing signing secret' });
+
+  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(\`\${ts}.\${rawBody}\`).digest('hex');
+  if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+    return res.status(401).json({ error: 'Invalid signature' });
+  }
+
+  const event = JSON.parse(rawBody);
+  if (event.event === 'site.deactivated') {
+    siteStatus = 'deactivated';
+    suspensionReason = event.data?.reason || 'Monthly invoice overdue';
+  } else if (event.event === 'site.reactivated') {
+    siteStatus = 'online';
+    suspensionReason = '';
+  }
+  // Handle event.event === 'site.published' or 'site.deployed' to update content / rebuild
+  res.json({ ok: true, status: siteStatus });
+});
+
+// Middleware: block public traffic with HTTP 402 when deactivated
+app.use((req, res, next) => {
+  if (siteStatus === 'deactivated') {
+    return res.status(402).send(\`<h1>Website Suspended</h1><p>\${suspensionReason}</p>\`);
+  }
+  next();
+});`;
+
+  const wpConnectorSnippet = `<?php
+// WordPress REST receiver for WebControl (${company.domain})
+add_action('rest_api_init', function () {
+  register_rest_route('webcontrol/v1', '/webhook', [
+    'methods'  => 'POST',
+    'permission_callback' => '__return_true',
+    'callback' => function (WP_REST_Request $req) {
+      $secret = getenv('WEBCONTROL_SIGNING_SECRET');
+      $sig = $req->get_header('X-WebControl-Signature') ?? '';
+      $ts  = $req->get_header('X-WebControl-Timestamp') ?? '';
+      $raw = $req->get_body();
+      $expected = 'sha256=' . hash_hmac('sha256', $ts . '.' . $raw, $secret);
+      if (!$secret || !hash_equals($expected, $sig)) {
+        return new WP_REST_Response(['error' => 'Invalid signature'], 401);
+      }
+      $payload = json_decode($raw, true);
+      if (($payload['event'] ?? '') === 'site.deactivated') {
+        update_option('webcontrol_suspended', true);
+      } elseif (($payload['event'] ?? '') === 'site.reactivated') {
+        update_option('webcontrol_suspended', false);
+      }
+      return new WP_REST_Response(['ok' => true], 200);
+    },
+  ]);
+});`;
 
   const updateContent = <K extends keyof SiteContent>(key: K, value: SiteContent[K]) => {
     setContent((prev) => ({ ...prev, [key]: value }));
@@ -248,6 +341,31 @@ export const CompanyWorkspace: React.FC<CompanyWorkspaceProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {permissions.deploy_code &&
+            (company.status === 'deactivated' ? (
+              <button
+                type="button"
+                onClick={() => onReactivateCompany(company.id)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/50 transition-colors whitespace-nowrap"
+              >
+                <Power className="h-3.5 w-3.5" />
+                Reactivate website
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setDeactivateReason(
+                    'Unpaid monthly website hosting & management invoice'
+                  );
+                  setShowDeactivateModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-rose-200 dark:border-rose-900 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors whitespace-nowrap"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                Deactivate
+              </button>
+            ))}
           {canEdit && dirty && (
             <button
               type="button"
@@ -275,6 +393,65 @@ export const CompanyWorkspace: React.FC<CompanyWorkspaceProps> = ({
           )}
         </div>
       </div>
+
+      {/* Inline Deactivate Confirmation Modal */}
+      {showDeactivateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xl space-y-4">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Deactivate {company.domain}?
+              </h3>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                This immediately suspends the live website across every connected WebControl session and displays a payment-required notice until reactivated.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Deactivation reason
+              </label>
+              <input
+                type="text"
+                value={deactivateReason}
+                onChange={(e) => setDeactivateReason(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoClockTicket}
+                onChange={(e) => setAutoClockTicket(e.target.checked)}
+                className="rounded border-slate-300 text-blue-700"
+              />
+              Clock a billing ticket & email the client automatically
+            </label>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowDeactivateModal(false)}
+                className="px-3.5 py-2 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeactivateCompany(
+                    company.id,
+                    deactivateReason.trim() || 'Unpaid monthly service invoice',
+                    autoClockTicket
+                  );
+                  setShowDeactivateModal(false);
+                }}
+                className="px-3.5 py-2 text-xs font-medium rounded-lg bg-rose-700 hover:bg-rose-800 text-white"
+              >
+                Deactivate now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Pending approval banner */}
       {company.pendingChange && (
@@ -498,7 +675,40 @@ export const CompanyWorkspace: React.FC<CompanyWorkspaceProps> = ({
               </span>
             </div>
 
-            <div className="bg-white text-slate-900">
+            <div className="relative bg-white text-slate-900">
+              {company.status === 'deactivated' && (
+                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-950/90 text-white p-8 text-center backdrop-blur-[2px]">
+                  <div className="h-12 w-12 rounded-full bg-rose-500/20 border border-rose-400/40 flex items-center justify-center mb-4">
+                    <Ban className="h-6 w-6 text-rose-300" />
+                  </div>
+                  <p className="text-[11px] font-mono uppercase tracking-wider text-rose-300">
+                    HTTP 402 · Payment Required
+                  </p>
+                  <h3 className="mt-2 text-xl font-semibold tracking-tight">
+                    Website Deactivated
+                  </h3>
+                  <p className="mt-2 text-sm text-slate-300 max-w-md leading-relaxed">
+                    {company.domain} is currently suspended in real time.{' '}
+                    {company.deactivatedReason ||
+                      'Please settle the outstanding monthly service invoice to restore access.'}
+                  </p>
+                  {company.deactivatedAt && (
+                    <p className="mt-2 text-xs font-mono text-slate-400">
+                      Suspended {formatTimestamp(company.deactivatedAt)}
+                    </p>
+                  )}
+                  {permissions.deploy_code && (
+                    <button
+                      type="button"
+                      onClick={() => onReactivateCompany(company.id)}
+                      className="mt-5 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-colors"
+                    >
+                      <Power className="h-3.5 w-3.5" />
+                      Reactivate website now
+                    </button>
+                  )}
+                </div>
+              )}
               {/* Mocked Site Navbar */}
               <div className="px-6 py-3.5 border-b border-slate-200 flex items-center justify-between gap-4">
                 <span className="font-semibold text-sm tracking-tight text-slate-900 whitespace-nowrap">
@@ -1198,74 +1408,224 @@ export const CompanyWorkspace: React.FC<CompanyWorkspaceProps> = ({
 
       {/* Tab 6: Connector Settings */}
       {tab === 'connector' && (
-        <div className="border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 p-5 max-w-3xl space-y-5">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Authorized site connector
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              All remote reads, content publishes, and deployments authenticate through this scoped adapter.
-            </p>
-          </div>
+        <div className="space-y-6 max-w-4xl">
+          <section className="border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 p-5 space-y-5">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Authorized outbound webhook connector
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Every publish, deployment, deactivation, reactivation, and handshake check dispatches a signed HTTP POST (<span className="font-mono">X-WebControl-Signature</span>) from the backend to this URL.
+              </p>
+            </div>
 
-          <dl className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-            <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <dt className="text-xs text-slate-500 dark:text-slate-400">Adapter type</dt>
-              <dd className="font-medium text-slate-900 dark:text-slate-100">
-                {connectorLabel(company.connector.type)} · agent {company.connector.version}
-              </dd>
-            </div>
-            <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <dt className="text-xs text-slate-500 dark:text-slate-400">Endpoint URL</dt>
-              <dd className="font-mono text-xs text-slate-800 dark:text-slate-200 break-all">
-                {company.connector.endpointUrl}
-              </dd>
-            </div>
-            <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <dt className="text-xs text-slate-500 dark:text-slate-400">Signing credential</dt>
-              <dd className="font-mono text-xs text-slate-800 dark:text-slate-200">
-                {company.connector.maskedToken}
-              </dd>
-            </div>
-            <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <dt className="text-xs text-slate-500 dark:text-slate-400">Publishing policy</dt>
-              <dd>
-                <select
-                  disabled={!permissions.publish_live}
-                  value={company.publishPolicy}
-                  onChange={(e) =>
-                    onUpdatePolicy(company.id, e.target.value as PublishPolicy)
-                  }
-                  className="px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-60"
-                >
-                  <option value="approval_required">Approval required before live publish</option>
-                  <option value="auto_publish">Auto-publish authorized updates</option>
-                  <option value="hybrid">Hybrid by change type</option>
-                </select>
-              </dd>
-            </div>
-          </dl>
+            <dl className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+              <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <dt className="text-xs text-slate-500 dark:text-slate-400">Adapter type</dt>
+                <dd className="font-medium text-slate-900 dark:text-slate-100">
+                  {connectorLabel(company.connector.type)} · agent {company.connector.version}
+                </dd>
+              </div>
+              <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <dt className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
+                  Endpoint URL
+                </dt>
+                <dd className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 sm:max-w-lg">
+                  <input
+                    type="url"
+                    disabled={!permissions.deploy_code}
+                    value={endpointDraft}
+                    onChange={(e) => setEndpointDraft(e.target.value)}
+                    placeholder="https://your-site.co.za/api/webcontrol"
+                    className="flex-1 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                  />
+                  {permissions.deploy_code && (
+                    <button
+                      type="button"
+                      disabled={
+                        !endpointDraft.trim() ||
+                        endpointDraft.trim() === company.connector.endpointUrl
+                      }
+                      onClick={() => onUpdateEndpointUrl(company.id, endpointDraft.trim())}
+                      className="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 disabled:opacity-40 whitespace-nowrap"
+                    >
+                      Save URL
+                    </button>
+                  )}
+                </dd>
+              </div>
+              <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <dt className="text-xs text-slate-500 dark:text-slate-400">Signing credential</dt>
+                <dd className="font-mono text-xs text-slate-800 dark:text-slate-200">
+                  {company.connector.maskedToken}
+                </dd>
+              </div>
+              <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <dt className="text-xs text-slate-500 dark:text-slate-400">Publishing policy</dt>
+                <dd>
+                  <select
+                    disabled={!permissions.publish_live}
+                    value={company.publishPolicy}
+                    onChange={(e) =>
+                      onUpdatePolicy(company.id, e.target.value as PublishPolicy)
+                    }
+                    className="px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                  >
+                    <option value="approval_required">Approval required before live publish</option>
+                    <option value="auto_publish">Auto-publish authorized updates</option>
+                    <option value="hybrid">Hybrid by change type</option>
+                  </select>
+                </dd>
+              </div>
+            </dl>
 
-          <div className="flex flex-wrap items-center gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => onTestConnector(company.id)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Verify handshake
-            </button>
-            {permissions.deploy_code && (
+            <div className="flex flex-wrap items-center gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => onRotateToken(company.id)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800"
+                onClick={() => onTestConnector(company.id)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
-                <KeyRound className="h-3.5 w-3.5" />
-                Rotate secret token
+                <RefreshCw className="h-3.5 w-3.5" />
+                Send live webhook ping
               </button>
-            )}
-          </div>
+              {permissions.deploy_code && (
+                <button
+                  type="button"
+                  onClick={() => onRotateToken(company.id)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  Rotate secret token
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* Outbound Webhook Delivery Log */}
+          <section className="border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Recent outbound webhook deliveries
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Live HTTP responses returned by your endpoint URL (updates in real time across sessions).
+              </p>
+            </div>
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              {companyWebhooks.length === 0 ? (
+                <p className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                  No outbound webhooks sent yet. Save a real endpoint URL (such as a deploy hook or connector URL) and click “Send live webhook ping” to verify.
+                </p>
+              ) : (
+                companyWebhooks.slice(0, 10).map((wh) => (
+                  <div key={wh.deliveryId} className="px-5 py-3.5 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 font-mono">
+                        <span
+                          className={`font-semibold ${
+                            wh.status === 'delivered'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : wh.status === 'blocked_ssrf'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-red-700 dark:text-red-400'
+                          }`}
+                        >
+                          {wh.status === 'delivered'
+                            ? `HTTP ${wh.httpStatus}`
+                            : wh.status === 'blocked_ssrf'
+                              ? 'Blocked (SSRF)'
+                              : wh.status === 'timeout'
+                                ? 'Timeout'
+                                : wh.httpStatus
+                                  ? `HTTP ${wh.httpStatus}`
+                                  : 'Unreachable'}
+                        </span>
+                        <span className="text-slate-900 dark:text-slate-100">{wh.event}</span>
+                        <span className="text-slate-400 tabular-nums">{wh.latencyMs} ms</span>
+                      </div>
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {formatTimestamp(wh.timestamp)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {wh.signaturePreview} · {wh.endpointUrl}
+                    </p>
+                    {(wh.error || wh.responsePreview) && (
+                      <p
+                        className={`text-xs ${
+                          wh.error
+                            ? 'text-red-700 dark:text-red-400'
+                            : 'text-slate-600 dark:text-slate-300 font-mono text-[11px]'
+                        } break-words`}
+                      >
+                        {wh.error || wh.responsePreview}
+                      </p>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+
+          {/* Ready-to-paste client connector snippet */}
+          <section className="border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Client site receiver snippet
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Install this endpoint on {company.domain} to verify signed webhooks and enforce real-time deactivation (HTTP 402).
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setSnippetTab('node')}
+                    className={`px-2.5 py-1 rounded-md font-medium ${
+                      snippetTab === 'node'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Node / Express
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSnippetTab('wordpress')}
+                    className={`px-2.5 py-1 rounded-md font-medium ${
+                      snippetTab === 'wordpress'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    WordPress PHP
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const code =
+                      snippetTab === 'node' ? nodeConnectorSnippet : wpConnectorSnippet;
+                    void navigator.clipboard?.writeText(code).then(() => {
+                      setCopiedSnippet(true);
+                      window.setTimeout(() => setCopiedSnippet(false), 1800);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  {copiedSnippet ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </div>
+            <pre className="p-4 text-[11px] font-mono leading-relaxed bg-slate-950 text-slate-100 overflow-x-auto">
+              <code>
+                {snippetTab === 'node' ? nodeConnectorSnippet : wpConnectorSnippet}
+              </code>
+            </pre>
+          </section>
         </div>
       )}
     </div>
